@@ -17,7 +17,7 @@ MSG_OK='2026-01-01 00:00:00.000000 [server_main] <NOTIFY> snell-server v6.0.0 (A
 ZIPS=$T_TMP/zips
 DL=$T_TMP/dl
 mk_dl_shim "$DL"
-mk_snell_zip "$ZIPS" v6.0.0rc2 "$MSG_OK"
+mk_snell_zip "$ZIPS" v6.0.0 "$MSG_OK"
 # 假的 graftcp: 真实的 ELF, 运行时输出版本; 下载垫片按文件名取
 mk_elf_stub "$ZIPS/graftcp-v0.8.3-apm1-linux-x86_64" "graftcp version v0.8.3-apm1"
 mk_elf_stub "$ZIPS/graftcp-wrong-version" "graftcp version v0.8.3"
@@ -396,7 +396,7 @@ assert_eq "出口模式没有 tinyproxy 配置" 0 "$([ -e "$R/tinyproxy.conf" ] 
 # 用户原有的 dns 项在运行时配置里被替换, 管理配置本身保持不变
 printf 'dns = 8.8.8.8\n' >> "$A/etc/snell/snell-server.conf"
 "$PM" snell net-prepare >/dev/null 2>&1
-assert_eq "运行时配置只有一个 dns 项" 1 "$(grep -c '^dns' "$A/run/apm-snell/snell.conf")"
+assert_eq "运行时配置只有一个 dns 项" 1 "$(grep -c '^dns[[:space:]]*=' "$A/run/apm-snell/snell.conf")"
 assert_contains "且是 DNS 助手" "$(cat "$A/run/apm-snell/snell.conf")" "dns = 127.0.0.53"
 assert_contains "管理配置保留用户的 dns" "$(cat "$A/etc/snell/snell-server.conf")" "dns = 8.8.8.8"
 # 两个功能同时标记启用 (手工改文件) 时拒绝生成

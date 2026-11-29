@@ -377,6 +377,38 @@ _rpt_files_block() {
     _rpt_log_meta "错误" "$CF_LOG_ERR" "$CF_LOG_ERR_EXISTS" "$CF_LOG_ERR_SIZE"
 }
 
+# Snell 协议参数: 区分配置文件里写了的值 官方默认值 与运行状态
+# 配置文件在服务进程启动之后被修改过时, 磁盘上的值不一定是运行中生效的值 不把它说成生效配置
+_rpt_snell_params() {
+    local _c _r _src _ps _cm
+    [ "$CF_CONFIG_READABLE" = yes ] || return 0
+    _c=$(env_path "$CF_CONFIG")
+    [ -f "$_c" ] || return 0
+    _r=$(snell_effective_mode "$_c"); _src=${_r#* }
+    printf '  协议模式：%s (%s)\n' "${_r% *}" "$([ "$_src" = config ] && printf '配置文件' || printf '官方默认值 配置文件未写')"
+    _r=$(snell_effective_dnspref "$_c"); _src=${_r#* }
+    printf '  DNS 地址族偏好：%s (%s)\n' "${_r% *}" "$(case $_src in config) printf '配置文件' ;; alias) printf '配置文件 ipv-preference 别名' ;; deprecated-ipv6) printf '由已弃用的 ipv6 键推导' ;; *) printf '官方默认值 配置文件未写' ;; esac)"
+    _r=$(_snell_conf_get "$_c" dns); [ -z "$_r" ] || printf '  自定义 DNS：%s\n' "$_r"
+    _r=$(_snell_conf_get "$_c" egress-interface); [ -z "$_r" ] || printf '  出口网卡：%s\n' "$_r"
+    _r=$(snell_compat_problems "$_c" | grep -c .)
+    if [ "${_r:-0}" -gt 0 ]; then
+        printf '  配置校验：! 有 %s 项与当前规范不兼容 管理操作 (修改 导出) 会被拒绝 运行 proxy-manager snell compat-check 查看 proxy-manager snell compat-migrate 修复\n' "$_r"
+    fi
+    _r=$(kv_get "$(core_meta_file snell)" instance_name); printf '  实例名称：%s\n' "${_r:-Snell (默认)}"
+    if [ "$CF_STATE" = running ] && [ -n "$CF_PID" ] && [ -e "$(env_path "/proc/$CF_PID")" ]; then
+        _ps=$(stat -c %Y "$(env_path "/proc/$CF_PID")" 2>/dev/null)
+        _cm=$(stat -c %Y "$_c" 2>/dev/null)
+        if [ -n "$_ps" ] && [ -n "$_cm" ] && [ "$_cm" -gt "$_ps" ]; then
+            printf '  注意：配置文件在服务启动之后被修改过 上面的值来自磁盘 运行中实际生效的值可能不同 需要重启后才能确认\n'
+        fi
+    fi
+    if command -v stls_enabled >/dev/null 2>&1 && stls_enabled; then
+        stls_status | sed 's/^/  /'
+    else
+        printf '  ShadowTLS：未启用\n'
+    fi
+}
+
 report_snell_info() {
     core_discover snell
     printf 'Snell\n'
@@ -392,6 +424,7 @@ report_snell_info() {
     if [ "$CF_CONFIG_READABLE" = yes ]; then
         printf '  配置内容：监听地址 %s, 运行模式 %s, PSK %s\n' "${CF_SNELL_LISTEN:--}" "${CF_SNELL_MODE:--}" "$(case $CF_PSK in configured) printf '已配置' ;; missing) printf '未配置' ;; *) printf '未确认' ;; esac)"
     fi
+    [ "$CF_KEY" != snell ] || _rpt_snell_params
     [ "$CF_KEY" != snell ] || _rpt_snell_net
     _rpt_listeners
     [ "$CF_KEY" != snell ] || _rpt_snell_listen_gap

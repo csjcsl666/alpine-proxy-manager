@@ -60,7 +60,7 @@ out=$(P '1\n1\n1\n1\n')
 assert_eq "Snell 详细信息: 管道里每个提示各消耗一行, 不会因为后面还有输入就自动连续追加" 2 "$(count "$out" '按回车返回\.\.\.')"
 
 # 其他只读页: Snell 日志 客户端信息, sing-box 日志与诊断详情, 日志菜单, Manager 帮助
-for seq in '1\n6\n\n0\n0\n' '1\n8\n\n0\n0\n' '5\n2\n\n0\n0\n' '5\n1\n\n0\n0\n' '6\n3\n\n0\n0\n'; do
+for seq in '1\n7\n\n0\n0\n' '1\n9\n\n0\n0\n' '5\n2\n\n0\n0\n' '5\n1\n\n0\n0\n' '6\n3\n\n0\n0\n'; do
     out=$(P "$seq")
     assert_contains "只读页 $(printf '%s' "$seq" | tr '\n' ' ') 有阅读暂停" "$out" "按回车返回..."
 done

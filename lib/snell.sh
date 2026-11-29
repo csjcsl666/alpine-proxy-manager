@@ -17,13 +17,19 @@
 # 退出码: 0 成功, 1 失败, 2 用法错误, 3 未实现, 4 被拒绝 (归属, 已存在, 残留)
 
 # 唯一的默认 release 来源, 使用官方下载地址里的标签写法
-SNELL_DEFAULT_RELEASE="v6.0.0rc2"
+SNELL_DEFAULT_RELEASE="v6.0.0"
 SNELL_DL_BASE_DEFAULT="https://dl.nssurge.com/snell"
 SNELL_USER="snell"
 SNELL_GROUP="snell"
 SNELL_DEPS="gcompat libstdc++ libgcc"
-# 已确认的 mode 取值, 其他取值没有证据, 不接受
-SNELL_MODES="default"
+# 官方 v6.0.0 二进制 --help 与 Surge 手册确认的取值 (沙盒实测: 非法 mode 启动失败, 非法 dns-ip-preference 静默回落 default)
+SNELL_MODES="default unshaped unsafe-raw"
+SNELL_DNS_PREFS="default prefer-ipv4 prefer-ipv6 ipv4-only ipv6-only"
+# 官方 v6.0.0 --help 列出的全部配置键
+#   当前键 listen psk mode dns dns-ip-preference egress-interface
+#   历史兼容别名 ipv-preference (等同 dns-ip-preference)
+#   已弃用 ipv6 (false 映射 ipv4-only, true 映射 default, 设了 dns-ip-preference 则以后者为准)
+SNELL_KEYS="listen psk mode dns dns-ip-preference ipv-preference ipv6 egress-interface"
 SNELL_INIT_MARK="# apm-managed: snell"
 
 # 固定布局 (逻辑路径, 访问时经 env_path)
@@ -108,6 +114,24 @@ _snell_cleanup() {
 # PIPE 用空操作 trap 而不是忽略: 非 TTY 的 ssh 断开后 stdout 变成断管, 主 shell 不能被 SIGPIPE 杀掉, 子进程仍保持默认处理 (忽略会让 head 之类的管道产生 write error 噪音)
 _snell_signals_ignore() { trap '' HUP INT TERM; trap ':' PIPE; }
 
+# PID 是不是当前进程的祖先 (沿 /proc 的父进程链向上 最多 30 层)
+_snell_is_ancestor() {
+    local _p _n
+    _p=$$
+    _n=0
+    while [ "$_n" -lt 30 ]; do
+        _p=$(sed 's/^.*) [A-Za-z] //' "/proc/$_p/stat" 2>/dev/null | cut -d' ' -f1)
+        case $_p in ''|*[!0-9]*|0|1) return 1 ;; esac
+        if [ "$_p" = "$1" ]; then
+            # 只认 Manager 自己的进程 (旧版 manager update 的命令行是 sh 路径/proxy-manager 或 apm 加参数) 任意祖先进程持有的锁不算
+            tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null | grep -Eq '(^|[ /])(proxy-manager|apm)( |$)'
+            return $?
+        fi
+        _n=$((_n + 1))
+    done
+    return 1
+}
+
 _snell_lock() {
     local _l _pid
     _l=$(state_var)/snell.lock
@@ -116,6 +140,11 @@ _snell_lock() {
     chmod 700 -- "$(state_var)" 2>/dev/null
     if ! mkdir -- "$_l" 2>/dev/null; then
         _pid=$(head -n 1 "$_l/pid" 2>/dev/null)
+        # 锁由本进程的祖先持有 (旧版 Manager 的 manager update 持锁并以子进程调用新版安装器 安装器再调用迁移) 视为同一次更新的一部分 可重入
+        # 不重复获取 也不在退出时释放 (SNELL_LOCKED 保持 0) 锁仍由祖先负责
+        if [ -n "$_pid" ] && _snell_is_ancestor "$_pid"; then
+            return 0
+        fi
         if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
             apm_err "另一个 Manager 写操作正在运行 (pid $_pid), 请等待它结束"
             return 4
@@ -223,7 +252,45 @@ _snell_valid_listen() {
     done
 }
 
-_snell_valid_psk() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; }
+# 官方规则 12 到 255 字节 (v6.0.0 --help)
+# APM 另外限定为可打印 ASCII 且不含空白: 配置文件按行解析, 空白与控制字符在 ini 解析中的行为没有官方说明, 非 ASCII 无法安全进入 Surge 单行与分享链接
+# 逗号 引号 反斜杠等字符允许写入服务端配置 (实测服务端接受), 但 Surge 单行无法安全表达, 导出时单独拒绝 见 client.sh
+_snell_valid_psk() { printf '%s' "$1" | LC_ALL=C grep -Eq '^[!-~]{12,255}$'; }
+
+# 自定义 DNS 服务器列表: 逗号分隔的 IPv4 或 IPv6 地址, 不带端口
+# 实测官方二进制遇到带端口或非地址的值会段错误, 所以这里必须严格校验
+_snell_valid_dns() {
+    local _item _seen
+    [ -n "$1" ] || return 1
+    _seen=","
+    for _item in $(printf '%s' "$1" | tr ',' ' '); do
+        case $_item in
+            *[!0-9A-Fa-f:.]*) return 1 ;;
+            *:*) _snell_valid_ipv6 "$_item" || return 1 ;;
+            *) is_ipv4 "$_item" || return 1 ;;
+        esac
+        case $_seen in *",$_item,"*) return 1 ;; esac
+        _seen="$_seen$_item,"
+    done
+}
+
+# 网卡名: Linux 限 15 字符
+_snell_valid_iface() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.:-]{1,15}$'; }
+
+_snell_valid_dnspref() {
+    local _m
+    for _m in $SNELL_DNS_PREFS; do
+        [ "$1" = "$_m" ] && return 0
+    done
+    return 1
+}
+
+# 实例名称只用于客户端导出的标签, 1 到 64 个字符, 不含控制字符
+_snell_valid_name() {
+    [ -n "$1" ] && [ ${#1} -le 64 ] || return 1
+    printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]' && return 1
+    return 0
+}
 
 _snell_valid_mode() {
     local _m
@@ -233,10 +300,18 @@ _snell_valid_mode() {
     return 1
 }
 
-# 配置校验器, 供 txn_commit 使用: 单个 [snell-server] 段, 键只允许 listen psk mode dns-ip-preference
-# dns-ip-preference 是 Snell-Alpine 模板里使用过的已验证键, 只保留不修改
+# 读取配置里某个键的值 (取第一次出现, 去掉首尾空白), 键不存在输出空
+_snell_conf_get() { # FILE KEY
+    sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | head -n 1 | sed 's/[[:space:]]*$//'
+}
+
+# 配置校验器, 供 txn_commit 与导出使用: 单个 [snell-server] 段
+# 键集合以官方 v6.0.0 --help 为准 (SNELL_KEYS) 每个键校验取值, 未知键与重复键拒绝
+# 官方二进制对未知键静默忽略 对非法 dns-ip-preference 静默回落 default 对非法 listen 回落 0.0.0.0:7177 对非法 dns 段错误
+# 所以这里不能放过任何一项
+# 支持合法键的读取与保留 不等于每个键都有独立交互: 没有菜单的键 (dns egress-interface ipv6 ipv-preference) 手工写入后同样被接受与保留
 snell_validate_config() {
-    local _f _k _v _n
+    local _f _k _v _n _a
     _f=$1
     [ -r "$_f" ] || { apm_err "无法读取候选配置"; return 1; }
     [ "$(grep -c '^\[snell-server\][[:space:]]*$' "$_f")" = 1 ] || { apm_err "配置必须恰好有一个 [snell-server] 段"; return 1; }
@@ -246,18 +321,184 @@ snell_validate_config() {
     fi
     # shellcheck disable=SC2013
     for _k in $(sed -n 's/^[[:space:]]*\([A-Za-z0-9_-][A-Za-z0-9_-]*\)[[:space:]]*=.*/\1/p' "$_f"); do
-        case $_k in listen|psk|mode|dns-ip-preference) ;; *) apm_err "配置含有未确认的键: $_k"; return 1 ;; esac
+        case " $SNELL_KEYS " in *" $_k "*) ;; *) apm_err "配置含有 Snell v6 不支持的键: $_k (官方支持 $SNELL_KEYS)"; return 1 ;; esac
     done
     _n=$(sed -n 's/^[[:space:]]*\([A-Za-z0-9_-][A-Za-z0-9_-]*\)[[:space:]]*=.*/\1/p' "$_f" | sort | uniq -d | head -n 1)
     [ -z "$_n" ] || { apm_err "配置含有重复的键: $_n"; return 1; }
-    _v=$(sed -n 's/^[[:space:]]*listen[[:space:]]*=[[:space:]]*//p' "$_f" | head -n 1 | sed 's/[[:space:]]*$//')
+    _v=$(_snell_conf_get "$_f" listen)
     _snell_valid_listen "$_v" || { apm_err "listen 无效: 需要 ADDR:PORT 逗号分隔, 端口 1025 到 65535"; return 1; }
-    _v=$(sed -n 's/^[[:space:]]*psk[[:space:]]*=[[:space:]]*//p' "$_f" | head -n 1 | sed 's/[[:space:]]*$//')
-    _snell_valid_psk "$_v" || { apm_err "psk 无效: 需要 16 到 128 位字母数字或 _ -"; return 1; }
-    _v=$(sed -n 's/^[[:space:]]*mode[[:space:]]*=[[:space:]]*//p' "$_f" | head -n 1 | sed 's/[[:space:]]*$//')
+    _v=$(_snell_conf_get "$_f" psk)
+    _snell_valid_psk "$_v" || { apm_err "psk 无效: 需要 12 到 255 个可打印 ASCII 字符 (不含空白)"; return 1; }
+    _v=$(_snell_conf_get "$_f" mode)
     if [ -n "$_v" ]; then
-        _snell_valid_mode "$_v" || { apm_err "mode 取值未确认: $_v (已确认: $SNELL_MODES)"; return 1; }
+        _snell_valid_mode "$_v" || { apm_err "mode 取值无效: $_v (官方取值: $SNELL_MODES)"; return 1; }
     fi
+    _v=$(_snell_conf_get "$_f" dns-ip-preference)
+    if [ -n "$_v" ]; then
+        _snell_valid_dnspref "$_v" || { apm_err "dns-ip-preference 取值无效: $_v (官方取值: $SNELL_DNS_PREFS)"; return 1; }
+    fi
+    _a=$(_snell_conf_get "$_f" ipv-preference)
+    if [ -n "$_a" ]; then
+        _snell_valid_dnspref "$_a" || { apm_err "ipv-preference 取值无效: $_a (它是 dns-ip-preference 的别名)"; return 1; }
+        if [ -n "$_v" ] && [ "$_v" != "$_a" ]; then
+            apm_err "ipv-preference 与 dns-ip-preference 同时出现且取值不同, 官方没有说明优先级, 请只保留一个"
+            return 1
+        fi
+    fi
+    _v=$(_snell_conf_get "$_f" ipv6)
+    if [ -n "$_v" ]; then
+        case $_v in true|false) ;; *) apm_err "ipv6 取值无效: $_v (已弃用的兼容键 只接受 true false 实测其他值被当作 ipv4-only)"; return 1 ;; esac
+    fi
+    _v=$(_snell_conf_get "$_f" dns)
+    if [ -n "$_v" ]; then
+        _snell_valid_dns "$_v" || { apm_err "dns 无效: 需要逗号分隔的 IPv4 或 IPv6 地址, 不带端口 (官方二进制遇到其他写法会崩溃)"; return 1; }
+    fi
+    _v=$(_snell_conf_get "$_f" egress-interface)
+    if [ -n "$_v" ]; then
+        _snell_valid_iface "$_v" || { apm_err "egress-interface 无效: 需要网卡名 (最长 15 个字符)"; return 1; }
+    fi
+    return 0
+}
+
+# 生效的 DNS 地址族偏好 (配置里没写时是官方默认 default)
+# 优先 dns-ip-preference 其次 ipv-preference 其次已弃用的 ipv6 (false 映射 ipv4-only true 映射 default)
+snell_effective_dnspref() { # FILE -> 偏好值 与 来源 (空格分隔)
+    local _v
+    _v=$(_snell_conf_get "$1" dns-ip-preference)
+    [ -z "$_v" ] || { printf '%s config' "$_v"; return 0; }
+    _v=$(_snell_conf_get "$1" ipv-preference)
+    [ -z "$_v" ] || { printf '%s alias' "$_v"; return 0; }
+    _v=$(_snell_conf_get "$1" ipv6)
+    case $_v in
+        false) printf 'ipv4-only deprecated-ipv6'; return 0 ;;
+        true) printf 'default deprecated-ipv6'; return 0 ;;
+    esac
+    printf 'default builtin'
+}
+
+# 生效的 mode (配置里没写时是官方默认 default)
+snell_effective_mode() { # FILE -> 模式值 与 来源
+    local _v
+    _v=$(_snell_conf_get "$1" mode)
+    if [ -n "$_v" ]; then printf '%s config' "$_v"; else printf 'default builtin'; fi
+}
+
+# ---- 历史配置兼容性 (1.0.0) ----
+# 1.0.0 之前的校验器只检查键名 不检查取值 所以旧实例的配置里可能有取值非法的键 (最常见 dns-ip-preference = ipv4-first)
+# 官方二进制对这些值不拒绝 它记录错误并静默回落到默认值 实例照常运行 新的校验器会拒绝它们 如果不处理 config set 与导出都会被拒绝
+# 更新到新版之前先检测 由用户重新选择合法值 迁移前备份 迁移后用新校验器验证 不放宽校验
+# 问题列表每行 类型|键|当前值|说明
+#   可选择修复 pref (dns-ip-preference 与 ipv-preference 取值) conflict (别名与主键冲突) mode ipv6 dns iface unknown
+#   只能人工处理 manual (结构 listen psk 重复键 这些没有可以代替用户选择的合法值 改 PSK 会让客户端全部失效)
+snell_compat_problems() { # FILE
+    local _f _k _v _a
+    _f=$1
+    [ -r "$_f" ] || return 0
+    if [ "$(grep -c '^\[snell-server\][[:space:]]*$' "$_f")" != 1 ]; then
+        printf 'manual|[snell-server]||配置必须恰好有一个 [snell-server] 段\n'
+        return 0
+    fi
+    if grep -Env '^[[:space:]]*($|#|\[snell-server\][[:space:]]*$|[A-Za-z0-9_-]+[[:space:]]*=)' "$_f" | head -n 1 | grep -q .; then
+        printf 'manual|||配置含有无法识别的行\n'
+        return 0
+    fi
+    # shellcheck disable=SC2013
+    for _k in $(sed -n 's/^[[:space:]]*\([A-Za-z0-9_-][A-Za-z0-9_-]*\)[[:space:]]*=.*/\1/p' "$_f" | sort -u); do
+        case " $SNELL_KEYS " in *" $_k "*) ;; *) printf 'unknown|%s|%s|官方 v6.0.0 不支持这个键 官方二进制会忽略它\n' "$_k" "$(_snell_conf_get "$_f" "$_k" | cut -c1-40)" ;; esac
+    done
+    for _k in $(sed -n 's/^[[:space:]]*\([A-Za-z0-9_-][A-Za-z0-9_-]*\)[[:space:]]*=.*/\1/p' "$_f" | sort | uniq -d); do
+        printf 'manual|%s||重复的键 官方没有说明取哪一个\n' "$_k"
+    done
+    _v=$(_snell_conf_get "$_f" listen)
+    _snell_valid_listen "$_v" || printf 'manual|listen|%s|listen 无效 非法的 listen 会让官方二进制静默监听 0.0.0.0:7177\n' "$(printf '%s' "$_v" | cut -c1-60)"
+    _v=$(_snell_conf_get "$_f" psk)
+    _snell_valid_psk "$_v" || printf 'manual|psk||psk 不符合 12 到 255 个可打印 ASCII 且不含空白 (不显示值 更换 PSK 会让所有客户端失效 需要人工处理)\n'
+    _v=$(_snell_conf_get "$_f" mode)
+    if [ -n "$_v" ] && ! _snell_valid_mode "$_v"; then printf 'mode|mode|%s|非法的 mode 官方二进制无法启动\n' "$_v"; fi
+    _v=$(_snell_conf_get "$_f" dns-ip-preference)
+    if [ -n "$_v" ] && ! _snell_valid_dnspref "$_v"; then printf 'pref|dns-ip-preference|%s|非法取值 官方二进制记录错误后静默回落 default 实例按 default 运行\n' "$_v"; fi
+    _a=$(_snell_conf_get "$_f" ipv-preference)
+    if [ -n "$_a" ]; then
+        if ! _snell_valid_dnspref "$_a"; then
+            printf 'pref|ipv-preference|%s|非法取值 它是 dns-ip-preference 的别名\n' "$_a"
+        elif [ -n "$_v" ] && _snell_valid_dnspref "$_v" && [ "$_v" != "$_a" ]; then
+            printf 'conflict|ipv-preference|%s|与 dns-ip-preference (%s) 取值不同 官方没有说明优先级\n' "$_a" "$_v"
+        fi
+    fi
+    _v=$(_snell_conf_get "$_f" ipv6)
+    if [ -n "$_v" ]; then case $_v in true|false) ;; *) printf 'ipv6|ipv6|%s|已弃用的键只接受 true false 其他值被官方二进制当作 false (ipv4-only)\n' "$_v" ;; esac; fi
+    _v=$(_snell_conf_get "$_f" dns)
+    if [ -n "$_v" ] && ! _snell_valid_dns "$_v"; then printf 'dns|dns|%s|dns 必须是逗号分隔的 IPv4 或 IPv6 地址且不带端口 否则官方二进制会崩溃\n' "$(printf '%s' "$_v" | cut -c1-60)"; fi
+    _v=$(_snell_conf_get "$_f" egress-interface)
+    if [ -n "$_v" ] && ! _snell_valid_iface "$_v"; then printf 'iface|egress-interface|%s|网卡名最长 15 个字符 只含字母数字 _ . : -\n' "$_v"; fi
+    return 0
+}
+
+# 某类问题的合法取值与推荐值 输出 合法取值|推荐值|推荐理由
+_snell_compat_options() { # TYPE
+    case $1 in
+        pref) printf '%s|default|官方二进制对非法值回落 default 选 default 与实例当前实际的运行行为一致' "$SNELL_DNS_PREFS" ;;
+        conflict) printf '%s|default|两个键取值必须一致 default 是官方默认值' "$SNELL_DNS_PREFS" ;;
+        mode) printf '%s|default|官方默认模式 (客户端的 mode 必须与服务端一致)' "$SNELL_MODES" ;;
+        ipv6) printf 'false true|false|官方二进制把非法值当作 false (ipv4-only) 选 false 保持当前运行行为' ;;
+        dns) printf '移除 重新输入|移除|移除后使用系统 DNS' ;;
+        iface) printf '移除 重新输入|移除|移除后不绑定出口网卡' ;;
+        unknown) printf '删除 保留并取消|删除|官方二进制会忽略这个键 删除不改变运行行为' ;;
+    esac
+}
+
+# 检测 输出人类可读的说明 退出码 0 兼容或不适用 10 有可选择修复的问题 11 含只能人工处理的问题
+snell_compat_check() {
+    local _c _p _t _k _v _w _opt _name _manual _n
+    core_discover snell
+    [ "$CF_INSTALLED" = yes ] && [ "$CF_MANAGED" = yes ] || return 0
+    [ "$CF_CONFIG_READABLE" = yes ] || return 0
+    _c=$(env_path "$CF_CONFIG")
+    _p=$(snell_compat_problems "$_c")
+    [ -n "$_p" ] || return 0
+    _name=$(kv_get "$(core_meta_file snell)" instance_name)
+    printf 'Snell 实例 %s 的配置与新版校验不兼容\n' "${_name:-Snell}"
+    printf '配置文件 %s\n' "$CF_CONFIG"
+    _manual=0
+    _n=0
+    while IFS='|' read -r _t _k _v _w; do
+        [ -n "$_t" ] || continue
+        _n=$((_n + 1))
+        printf '  %s. 参数 %s 当前值 %s\n' "$_n" "${_k:--}" "${_v:-(空)}"
+        printf '     原因 %s\n' "$_w"
+        if [ "$_t" = manual ]; then
+            _manual=1
+            printf '     这一项没有可以代替你选择的合法值 需要人工处理\n'
+        else
+            _opt=$(_snell_compat_options "$_t")
+            printf '     合法选项 %s 推荐 %s (%s)\n' "$(printf '%s' "$_opt" | cut -d'|' -f1)" "$(printf '%s' "$_opt" | cut -d'|' -f2)" "$(printf '%s' "$_opt" | cut -d'|' -f3)"
+        fi
+    done <<EOF
+$_p
+EOF
+    [ "$_manual" = 0 ] || return 11
+    return 10
+}
+
+# 对配置应用修复动作 动作文件每行 set|键|值 或 del|键 其余行原样保留 输出到候选文件
+_snell_compat_edit() { # CONF ACTIONS CAND
+    awk -v act="$2" '
+        BEGIN {
+            while ((getline l < act) > 0) {
+                n = split(l, a, "|")
+                if (a[1] == "set") { setv[a[2]] = a[3]; has[a[2]] = 1 }
+                else if (a[1] == "del") { del[a[2]] = 1 }
+            }
+        }
+        {
+            if (match($0, /^[[:space:]]*[A-Za-z0-9_-]+[[:space:]]*=/)) {
+                k = $0; sub(/^[[:space:]]*/, "", k); sub(/[[:space:]]*=.*/, "", k)
+                if (k in del) next
+                if (k in has) { print k " = " setv[k]; done[k] = 1; next }
+            }
+            print
+        }
+        END { for (k in has) if (!(k in done)) print k " = " setv[k] }' "$1" > "$3"
 }
 
 # 端口是否已被监听 (tcp 或 udp), 来自 /proc/net
@@ -433,6 +674,7 @@ _snell_write_meta() {
         printf 'exact_release=%s\nreported_version=%s\n' "$1" "$2"
         printf 'binary_path=%s\nconfig_path=%s\nservice_name=snell\nlog_dir=%s\n' "$SNELL_BIN" "$SNELL_CONF" "$SNELL_LOG_DIR"
         printf 'installed_at=%s\ncreated_user=%s\ncreated_group=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" "$4"
+        [ -z "${SNELL_NAME:-}" ] || printf 'instance_name=%s\n' "$SNELL_NAME"
     } > "$_c" || { rm -f -- "$_c"; return 1; }
     txn_commit "$_f" "$_c" kv_check_syntax
 }
@@ -578,8 +820,13 @@ _snell_install_fail() {
 }
 
 snell_install() {
-    local _release _port _listen _psk _psk_mode _tag _reuse _stdin_psk _a _cmark _gmark _family
+    local _release _port _listen _psk _psk_mode _tag _reuse _stdin_psk _a _cmark _gmark _family _mode _dnspref _name _phost _pport
     _release=$SNELL_DEFAULT_RELEASE
+    _mode=default
+    _dnspref=default
+    _name=
+    _phost=
+    _pport=
     _port=
     _listen=
     _family=
@@ -592,6 +839,11 @@ snell_install() {
             --listen) [ $# -ge 2 ] || { apm_err "--listen 需要参数"; return 2; }; _listen=$2; shift ;;
             --ip-family) [ $# -ge 2 ] || { apm_err "--ip-family 需要参数 (ipv4 ipv6 dual)"; return 2; }; _family=$2; shift ;;
             --psk-stdin) _psk_mode=stdin ;;
+            --mode) [ $# -ge 2 ] || { apm_err "--mode 需要参数 ($SNELL_MODES)"; return 2; }; _mode=$2; shift ;;
+            --dns-ip-preference) [ $# -ge 2 ] || { apm_err "--dns-ip-preference 需要参数 ($SNELL_DNS_PREFS)"; return 2; }; _dnspref=$2; shift ;;
+            --name) [ $# -ge 2 ] || { apm_err "--name 需要参数"; return 2; }; _name=$2; shift ;;
+            --public-host) [ $# -ge 2 ] || { apm_err "--public-host 需要参数"; return 2; }; _phost=$2; shift ;;
+            --public-port) [ $# -ge 2 ] || { apm_err "--public-port 需要参数"; return 2; }; _pport=$2; shift ;;
             *) apm_err "未知参数: $1"; return 2 ;;
         esac
         shift
@@ -606,6 +858,14 @@ snell_install() {
         *) apm_err "--ip-family 取值无效: $_family (ipv4 ipv6 dual)"; return 2 ;;
     esac
     [ -z "$_family" ] || [ -z "$_listen" ] || { apm_err "--ip-family 与 --listen 不能同时使用"; return 2; }
+    _snell_valid_mode "$_mode" || { apm_err "--mode 取值无效: $_mode (官方取值: $SNELL_MODES)"; return 2; }
+    _snell_valid_dnspref "$_dnspref" || { apm_err "--dns-ip-preference 取值无效: $_dnspref (官方取值: $SNELL_DNS_PREFS)"; return 2; }
+    [ -z "$_name" ] || _snell_valid_name "$_name" || { apm_err "--name 无效 (1 到 64 个字符 不含控制字符)"; return 2; }
+    if [ -n "$_phost" ] || [ -n "$_pport" ]; then
+        [ -n "$_phost" ] && [ -n "$_pport" ] || { apm_err "--public-host 与 --public-port 必须同时给出"; return 2; }
+        client_host_norm "$_phost" >/dev/null 2>&1 || { apm_err "--public-host 无效"; return 2; }
+        is_port "$_pport" || { apm_err "--public-port 无效 (1 到 65535)"; return 2; }
+    fi
     _snell_need_root || return 4
 
     # 已有的部署一律拒绝, 绝不隐式更新或覆盖
@@ -673,7 +933,7 @@ snell_install() {
     if [ "$_reuse" = no ]; then
         if [ "$_psk_mode" = stdin ]; then
             IFS= read -r _psk || :
-            _snell_valid_psk "$_psk" || { apm_err "从标准输入读取的 psk 无效 (16 到 128 位字母数字或 _ -)"; return 2; }
+            _snell_valid_psk "$_psk" || { apm_err "从标准输入读取的 psk 无效 (12 到 255 个可打印 ASCII 字符 不含空白)"; return 2; }
         else
             _psk=$(_snell_gen_psk) || { apm_err "生成 PSK 失败 (/dev/urandom 不可用?)"; return 1; }
         fi
@@ -725,7 +985,7 @@ snell_install() {
     if [ "$_reuse" = no ]; then
         _a=$(txn_new_candidate "$(env_path "$SNELL_CONF")") || { _snell_install_fail "无法创建候选配置"; return 1; }
         {
-            printf '[snell-server]\nlisten = %s\npsk = %s\nmode = default\n' "$_listen" "$_psk"
+            printf '[snell-server]\nlisten = %s\npsk = %s\nmode = %s\ndns-ip-preference = %s\n' "$_listen" "$_psk" "$_mode" "$_dnspref"
         } > "$_a"
         _snell_chown "root:$SNELL_GROUP" "$_a"
         chmod 640 -- "$_a"
@@ -761,7 +1021,7 @@ snell_install() {
     fi
 
     _snell_say "[7/7] 写入 Manager 元数据"
-    _snell_write_meta "$_tag" "$SNELL_NEW_REPORTED" "$_cmark" "$_gmark" || { _snell_install_fail "写入元数据失败"; return 1; }
+    SNELL_NAME=$_name _snell_write_meta "$_tag" "$SNELL_NEW_REPORTED" "$_cmark" "$_gmark" || { _snell_install_fail "写入元数据失败"; return 1; }
 
     core_discover snell
     _snell_say ""
@@ -772,6 +1032,10 @@ snell_install() {
         *\[*) _snell_say "  IPv6：只表示本机已监听 IPv6, 公网 IPv6 能否到达取决于路由 防火墙与上游网络, 需要自行从外部验证" ;;
     esac
     _snell_say "  配置：$SNELL_CONF"
+    _a=$(env_path "$SNELL_CONF")
+    _snell_say "  mode：$(snell_effective_mode "$_a" | cut -d' ' -f1) (客户端的 mode 必须与服务端一致)"
+    _snell_say "  DNS 地址族偏好：$(snell_effective_dnspref "$_a" | cut -d' ' -f1) (只影响服务器访问目标时的地址选择 与监听地址无关)"
+    [ "$(snell_effective_mode "$_a" | cut -d' ' -f1)" != unsafe-raw ] || _snell_say "  警告：unsafe-raw 不加密不整形 只应在已有安全隧道内使用"
     if [ "$_reuse" = no ] && [ "$_psk_mode" = generate ]; then
         _snell_say "  PSK：$_psk"
         _snell_say "  这是自动生成的 PSK, 只在此处显示一次, 之后需要时可用 export 的 secret 操作显式查看, 请自行保存"
@@ -783,6 +1047,16 @@ snell_install() {
     _snell_say "  查看状态：proxy-manager snell status"
     trap - EXIT
     _snell_cleanup
+    [ -z "$_phost" ] || snell_endpoint set "$_phost" "$_pport" >/dev/null || apm_warn "保存客户端连接地址失败, 可稍后执行 snell endpoint set"
+    # 只有 PSK 是本次生成并已显示的才在安装结果里给出客户端配置, 用户自带的 PSK 不再回显
+    if [ "$_reuse" = no ] && [ "$_psk_mode" = generate ]; then
+        _snell_say ""
+        _snell_say "客户端配置 (含 PSK, 请自行保存)"
+        snell_export surge || :
+        snell_export url || :
+    else
+        _snell_say "  客户端配置：proxy-manager snell export surge 与 snell export url"
+    fi
 }
 
 # ---- start stop restart ----
@@ -803,6 +1077,7 @@ snell_start() {
         return 1
     fi
     _snell_wait_healthy || { _snell_show_failure; apm_err "Snell 没有进入健康状态"; return 1; }
+    _snell_stls_hook || apm_warn "ShadowTLS 前置层没有进入监听状态, 见 snell shadowtls status"
     _snell_say "Snell 已启动并验证"
 }
 
@@ -832,6 +1107,7 @@ snell_restart() {
         return 1
     fi
     _snell_wait_healthy || { _snell_show_failure; apm_err "Snell 重启后没有进入健康状态"; return 1; }
+    _snell_stls_hook || apm_warn "ShadowTLS 前置层没有进入监听状态, 见 snell shadowtls status"
     _snell_say "Snell 已重启并验证"
 }
 
@@ -866,16 +1142,39 @@ snell_config_show() {
 # 重启并验证, 用作 txn_commit 的 reload
 _snell_reload_verify() {
     _snell_rc restart >/dev/null 2>&1 || return 1
-    _snell_wait_healthy
+    _snell_wait_healthy || return 1
+    _snell_stls_hook
 }
 
-# snell config set KEY [VALUE|--stdin|--generate]
+# ShadowTLS 前置层启用时, Snell 重启后确认前置层也在运行 (OpenRC 对依赖服务的联动重启行为不依赖假设)
+_snell_stls_hook() {
+    command -v stls_ensure_running >/dev/null 2>&1 || return 0
+    stls_ensure_running
+}
+
+# 实例名称保存在 Manager 元数据里 (不是 Snell 配置键), 只用于客户端导出的标签, 不重启
+_snell_set_name() { # NAME
+    local _f _c
+    _f=$(core_meta_file snell)
+    _c=$(txn_new_candidate "$_f") || return 1
+    awk -v n="$1" 'BEGIN { d = 0 } /^instance_name=/ { print "instance_name=" n; d = 1; next } { print } END { if (!d) print "instance_name=" n }' "$_f" > "$_c" || { rm -f -- "$_c"; return 1; }
+    txn_commit "$_f" "$_c" kv_check_syntax
+}
+
+# snell config set KEY [VALUE|--stdin|--generate]   snell config set --unset dns
+# 键 listen port family mode psk dns-ip-preference dns name  (其余官方合法键只读取与保留 不提供修改入口)
 snell_config_set() {
-    local _key _val _cur _cand _was _newports _p _old _rc
+    local _key _val _cur _cand _was _newports _p _old _rc _del
+    _del=0
+    if [ "${1:-}" = --unset ]; then _del=1; shift; fi
     _key=${1:-}
     shift
-    [ -n "$_key" ] || { apm_err "用法: snell config set listen|port|family|mode|psk 值"; return 2; }
-    case $_key in listen|port|family|mode|psk) ;; *) apm_err "不支持的键: $_key (只支持 listen port family mode psk)"; return 2 ;; esac
+    [ -n "$_key" ] || { apm_err "用法: snell config set listen|port|family|mode|psk|dns-ip-preference|dns|name 值"; return 2; }
+    case $_key in listen|port|family|mode|psk|dns-ip-preference|dns|name) ;; *) apm_err "不支持的键: $_key (支持 listen port family mode psk dns-ip-preference dns name)"; return 2 ;; esac
+    if [ "$_del" = 1 ]; then
+        [ "$_key" = dns ] || { apm_err "--unset 只支持 dns"; return 2; }
+        set -- unset
+    fi
     _val=
     GENERATED_PSK=
     if [ "$_key" = psk ]; then
@@ -884,7 +1183,7 @@ snell_config_set() {
             --generate) _val=$(_snell_gen_psk) || { apm_err "生成 PSK 失败"; return 1; }; GENERATED_PSK=$_val ;;
             *) apm_err "psk 不接受命令行明文参数, 请使用 --stdin 或 --generate"; return 2 ;;
         esac
-        _snell_valid_psk "$_val" || { apm_err "psk 无效 (16 到 128 位字母数字或 _ -)"; return 2; }
+        _snell_valid_psk "$_val" || { apm_err "psk 无效 (12 到 255 个可打印 ASCII 字符 不含空白)"; return 2; }
     else
         _val=${1:-}
         [ -n "$_val" ] || { apm_err "缺少值"; return 2; }
@@ -892,15 +1191,39 @@ snell_config_set() {
             listen) _snell_valid_listen "$_val" || { apm_err "listen 无效"; return 2; } ;;
             port) _snell_valid_port "$_val" || { apm_err "端口无效: $_val (需要 1025 到 65535)"; return 2; } ;;
             family) case $_val in ipv4|ipv6|dual) ;; *) apm_err "family 取值无效: $_val (ipv4 ipv6 dual)"; return 2 ;; esac ;;
-            mode) _snell_valid_mode "$_val" || { apm_err "mode 取值未确认: $_val (已确认: $SNELL_MODES)"; return 2; } ;;
+            mode) _snell_valid_mode "$_val" || { apm_err "mode 取值无效: $_val (官方取值: $SNELL_MODES)"; return 2; } ;;
+            dns-ip-preference) _snell_valid_dnspref "$_val" || { apm_err "dns-ip-preference 取值无效: $_val (官方取值: $SNELL_DNS_PREFS)"; return 2; } ;;
+            dns) [ "$_del" = 1 ] || _snell_valid_dns "$_val" || { apm_err "dns 无效: 需要逗号分隔的 IPv4 或 IPv6 地址, 不带端口"; return 2; } ;;
+            name) _snell_valid_name "$_val" || { apm_err "name 无效 (1 到 64 个字符 不含控制字符)"; return 2; } ;;
         esac
     fi
     _snell_need_root || return 4
     _snell_lock || return 4
     trap '_snell_cleanup' EXIT
     _snell_require_managed no || return 4
+    if command -v stls_enabled >/dev/null 2>&1 && stls_enabled; then
+        case $_key in
+            listen|port|family)
+                apm_err "ShadowTLS 已启用: Snell 只监听内部回环端口, 公网入口属于 ShadowTLS 前置层"
+                apm_err "请使用 snell shadowtls set port|family 修改入口 (Snell 的内部监听不对外暴露 也不应手工改成公网地址)"
+                return 4
+                ;;
+        esac
+    fi
+    if [ "$_key" = name ]; then
+        _snell_set_name "$_val" || { apm_err "保存实例名称失败"; return 1; }
+        _snell_say "实例名称已更新为 $_val (只影响客户端导出的标签, Snell 没有重启)"
+        return 0
+    fi
     [ "$CF_CONFIG_READABLE" = yes ] || { apm_err "无法读取当前配置"; return 1; }
     _cur=$(env_path "$CF_CONFIG")
+    # 当前配置本身不符合规范时 (例如历史遗留的非法取值或手工修改) 在它上面做任何修改都会被校验器拒绝 先指出并给出修复入口
+    if ! snell_validate_config "$_cur" >/dev/null 2>&1; then
+        apm_err "当前配置与校验规则不兼容 (下面列出具体问题), 在它上面修改会被拒绝 当前配置没有改动"
+        snell_compat_check >&2
+        apm_err "请先执行 proxy-manager snell compat-migrate 重新选择合法值 它会先备份原配置"
+        return 1
+    fi
     _old=$CF_SNELL_LISTEN
     # port 与 family 都是对 listen 的结构化修改: 在现有监听上算出新的 listen, 之后与 listen 走同一条事务路径
     case $_key in
@@ -935,11 +1258,13 @@ snell_config_set() {
         done
     fi
     _cand=$(txn_new_candidate "$_cur") || return 1
-    V=$_val awk -v k="$_key" '
-        BEGIN { done = 0 }
-        $0 ~ "^[[:space:]]*" k "[[:space:]]*=" { print k " = " ENVIRON["V"]; done = 1; next }
+    # dns-ip-preference 的别名 ipv-preference 若已存在, 同步改成同一个值 (两者取值不同会被校验器拒绝) 不新增别名
+    V=$_val D=$_del awk -v k="$_key" '
+        BEGIN { done = 0; alias = (k == "dns-ip-preference") ? "ipv-preference" : "" }
+        $0 ~ "^[[:space:]]*" k "[[:space:]]*=" { if (ENVIRON["D"] != "1") print k " = " ENVIRON["V"]; done = 1; next }
+        alias != "" && $0 ~ "^[[:space:]]*" alias "[[:space:]]*=" { print alias " = " ENVIRON["V"]; next }
         { print }
-        END { if (!done) print k " = " ENVIRON["V"] }' "$_cur" > "$_cand" || { rm -f -- "$_cand"; return 1; }
+        END { if (!done && ENVIRON["D"] != "1") print k " = " ENVIRON["V"] }' "$_cur" > "$_cand" || { rm -f -- "$_cand"; return 1; }
     _snell_chown "root:$SNELL_GROUP" "$_cand"
     chmod 640 -- "$_cand"
     _was=$CF_STATE
@@ -967,7 +1292,9 @@ snell_config_set() {
         10) apm_err "新配置校验失败, 当前配置未改动"; return 1 ;;
         *) apm_err "配置更新失败 (代码 $_rc)"; return 1 ;;
     esac
-    if [ "$_key" = psk ]; then
+    if [ "$_del" = 1 ]; then
+        _snell_say "$_key 已移除 (回到官方默认)"
+    elif [ "$_key" = psk ]; then
         _snell_say "psk 已更新"
         if [ -n "$GENERATED_PSK" ]; then
             _snell_say "  新 PSK：$GENERATED_PSK"
@@ -975,6 +1302,7 @@ snell_config_set() {
         fi
     else
         _snell_say "$_key 已更新为 $_val"
+        case $_key in mode) _snell_say "客户端的 mode 必须同步改为 $_val"; [ "$_val" != unsafe-raw ] || _snell_say "警告：unsafe-raw 不加密不整形 只应在已有安全隧道内使用" ;; esac
         case $_val in
             *\[*) _snell_say "IPv6 监听只表示本机已监听, 公网 IPv6 能否到达取决于路由 防火墙与上游网络" ;;
         esac
@@ -987,6 +1315,20 @@ snell_config_set() {
 }
 
 # ---- update ----
+
+# Core 更新前的兼容性闸门 兼容直接通过 可修复且在交互终端则迁移 否则中止 当前版本与配置不变
+_snell_compat_gate() { # FROM TO
+    local _rc
+    compat_run check core "$1" "$2" snell
+    _rc=$?
+    [ "$_rc" != 0 ] || return 0
+    if [ "$_rc" = 10 ] && [ -t 0 ] && [ -t 1 ]; then
+        compat_run migrate core "$1" "$2" snell || { apm_err "配置迁移没有完成 更新已中止"; return 1; }
+        return 0
+    fi
+    apm_err "更新已中止 当前版本与配置保持不变 请执行 proxy-manager snell compat-migrate 修复后重新更新"
+    return 1
+}
 
 snell_update() {
     local _release _tag _force _cur_exact _was _bin _old _rc _new_reported _st
@@ -1007,6 +1349,10 @@ snell_update() {
     trap '_snell_cleanup' EXIT
     _snell_require_managed yes || return 4
     _cur_exact=$CF_VERSION_EXACT
+    # Core 更新的兼容性入口 只有存在适用于这次 release 变化的规则时才检查 (lib/compat.sh 现在没有这类规则 没有实际需求不预先添加)
+    if command -v compat_has_rules >/dev/null 2>&1 && compat_has_rules core "$_cur_exact" "$_tag" snell; then
+        _snell_compat_gate "$_cur_exact" "$_tag" || return 1
+    fi
     _snell_say "当前 release：$_cur_exact (二进制自报 ${CF_VERSION_REPORTED:-未知})"
     _snell_say "目标 release：$_tag"
     if [ "$_cur_exact" = "$_tag" ] && [ "$_force" = 0 ] && [ "$CF_STATE" != broken ]; then
@@ -1019,6 +1365,13 @@ snell_update() {
     _new_reported=$SNELL_NEW_REPORTED
     _bin=$(env_path "$SNELL_BIN")
     _old=$_bin.old
+    # 新旧二进制逐字节相同 (例如官方 v6.0.0 与 v6.0.0rc2 是同一个二进制) 只更新元数据里记录的标签 不停服务 不替换 不重启
+    if [ "$_force" = 0 ] && [ "$CF_STATE" != broken ] && [ -f "$_bin" ] \
+        && [ "$(sha256sum "$SNELL_NEW_BIN" | awk '{ print $1 }')" = "$(sha256sum "$_bin" | awk '{ print $1 }')" ]; then
+        _snell_update_meta "$_tag" "$_new_reported" || { apm_err "更新元数据失败"; return 1; }
+        _snell_say "新旧二进制完全相同 (sha256 一致) 只更新了记录的 release: $_cur_exact -> $_tag 没有停止或重启 Snell"
+        return 0
+    fi
 
     cp -p -- "$_bin" "$_old" || { apm_err "备份旧二进制失败, 更新已中止"; return 1; }
     if [ "$_was" = running ]; then
@@ -1097,6 +1450,11 @@ snell_uninstall() {
     fi
     _cu=$(kv_get "$(core_meta_file snell)" created_user)
     _cg=$(kv_get "$(core_meta_file snell)" created_group)
+    # 启用了 ShadowTLS 时先禁用 (恢复 Snell 原监听), 否则保留下来的配置会停留在内部回环监听
+    if command -v stls_enabled >/dev/null 2>&1 && stls_enabled; then
+        _snell_say "先禁用 ShadowTLS"
+        _stls_disable_locked || { apm_err "禁用 ShadowTLS 失败, 卸载已中止, 没有删除任何文件"; return 1; }
+    fi
 
     if [ "$CF_STATE" = running ] || [ "$CF_STATE" = crashed ] || [ "$CF_SERVICE_STATE" = started ] || [ -n "$CF_PID" ]; then
         _snell_rc stop >/dev/null 2>&1 || { apm_err "停止 Snell 失败, 卸载已中止, 没有删除任何文件"; return 1; }
@@ -1113,6 +1471,7 @@ snell_uninstall() {
     fi
     rm -f -- "$(env_path "$SNELL_BIN")" "$(env_path "$SNELL_BIN").old" "$(env_path "$SNELL_BIN").new"
     command -v snn_on_uninstall >/dev/null 2>&1 && snn_on_uninstall "$_purge"
+    command -v stls_on_snell_uninstall >/dev/null 2>&1 && stls_on_snell_uninstall "$_purge"
 
     if [ "$_purge" = 1 ]; then
         rm -rf -- "$(env_path "$SNELL_CONF_DIR")" "$(env_path "$SNELL_LOG_DIR")"
@@ -1165,6 +1524,11 @@ snell_cli() {
         egress) snell_egress_cli "$@" ;;
         access) snell_access_cli "$@" ;;
         net-prepare) snn_prepare ;;
+        shadowtls) snell_shadowtls_cli "$@" ;;
+        compat-check) snell_compat_check ;;
+        compat-migrate)
+            if command -v snell_compat_migrate >/dev/null 2>&1; then snell_compat_migrate "$@"; else apm_err "compat-migrate 需要交互界面模块"; return 1; fi
+            ;;
         config)
             case ${1:-show} in
                 show) snell_config_show ;;

@@ -2003,6 +2003,153 @@ _tui_release_line() {
 
 # ---- Snell ----
 
+# 编号选择, 直接回车采用默认项 (第 1 项), 结果在 TUI_KEY 无效输入重新询问 EOF 取消
+# 用法 _tui_pick 标题 "键|说明" 多行
+_tui_pick() {
+    local _n _c
+    printf '%s\n' "$1"
+    printf '%s\n' "$2" | awk -F'|' 'NF { printf "  %d. %s\n", ++i, substr($0, index($0, "|") + 1) }'
+    _n=$(printf '%s\n' "$2" | grep -c .)
+    while :; do
+        tui_ask "请选择 [1]："
+        [ "${TUI_EOF:-0}" != 1 ] || return 1
+        _c=$TUI_IN
+        [ -n "$_c" ] || _c=1
+        case $_c in ''|*[!0-9]*) printf '输入无效\n'; continue ;; esac
+        if [ "$_c" -ge 1 ] && [ "$_c" -le "$_n" ]; then
+            TUI_KEY=$(printf '%s\n' "$2" | awk -F'|' -v n="$_c" 'NF { if (++i == n) { print $1; exit } }')
+            return 0
+        fi
+        printf '输入无效\n'
+    done
+}
+
+_TUI_MODE_ITEMS="default|default     官方默认模式 加密并整形流量 (推荐)
+unshaped|unshaped    加密 不整形流量
+unsafe-raw|unsafe-raw  不加密不整形 (不安全 只应在已有安全隧道内使用)"
+_TUI_DNSPREF_ITEMS="default|default       官方默认
+prefer-ipv4|prefer-ipv4   双栈可用时优先 IPv4
+prefer-ipv6|prefer-ipv6   双栈可用时优先 IPv6
+ipv4-only|ipv4-only     只使用 IPv4 解析结果
+ipv6-only|ipv6-only     只使用 IPv6 解析结果"
+
+# 选择 mode, 选 unsafe-raw 需要明确确认 结果在 TUI_KEY, 取消返回 1
+_tui_pick_mode() {
+    _tui_pick "Snell 协议模式 (客户端的 mode 必须与服务端一致)" "$_TUI_MODE_ITEMS" || return 1
+    if [ "$TUI_KEY" = unsafe-raw ]; then
+        tui_confirm "unsafe-raw 不加密不整形, 流量以明文转发, 任何能看到链路的人都能读到内容 只应在已经有安全隧道的环境使用" || return 1
+        TUI_KEY=unsafe-raw
+    fi
+}
+
+_tui_pick_dnspref() {
+    printf 'DNS 地址族偏好只影响服务器访问目标时选择 IPv4 还是 IPv6 与监听地址无关\n'
+    _tui_pick "DNS 地址族偏好" "$_TUI_DNSPREF_ITEMS"
+}
+
+# ---- 历史配置迁移 (更新前) ----
+# snell compat-migrate: 检测到旧实例的配置与新版校验不兼容时 让用户为每个问题项重新选择合法值
+# 复用安装与修改配置里的选择逻辑 (_tui_pick 与同一组取值常量) 第一项是推荐值 直接回车采用
+# 流程 逐项选择 汇总确认 备份原配置 生成候选 新校验器验证 原子替换 不重启 Snell
+# 取消 (选择取消 EOF 汇总里回答 n) 退出码 3 不改任何文件 输出 APM-COMPAT-BACKUP 与 APM-COMPAT-CONF 两行供安装器在后续失败时恢复
+snell_compat_migrate() {
+    local _c _p _t _k _v _w _opts _list _rec _items _o _acts _cand _bak _rc _chg _name
+    if ! { [ -t 0 ] && [ -t 1 ]; }; then
+        apm_err "需要交互终端: 不兼容的配置必须由你重新选择合法值 这里不会替你做决定 也不会无限等待输入"
+        apm_err "请在交互终端执行 proxy-manager snell compat-migrate 完成迁移 然后重新更新"
+        return 4
+    fi
+    _snell_need_root || return 4
+    _snell_lock || return 4
+    trap '_snell_cleanup' EXIT
+    _snell_require_managed yes || return 4
+    [ "$CF_CONFIG_READABLE" = yes ] || { apm_err "无法读取 Snell 配置"; return 1; }
+    _c=$(env_path "$CF_CONFIG")
+    _p=$(snell_compat_problems "$_c")
+    if [ -z "$_p" ]; then
+        printf 'Snell 配置与新版校验兼容, 无需迁移\n'
+        return 0
+    fi
+    if printf '%s\n' "$_p" | grep -q '^manual|'; then
+        trap - EXIT
+        _snell_cleanup
+        snell_compat_check
+        apm_err "含有只能人工处理的问题 (listen psk 结构 重复键) 这些没有可以代替你选择的合法值 请手工修改 $CF_CONFIG 后重新更新"
+        return 11
+    fi
+    _snell_ensure_staging || return 1
+    _acts=$SNELL_STAGING/compat.acts
+    : > "$_acts"
+    _name=$(kv_get "$(core_meta_file snell)" instance_name)
+    printf 'Snell 实例 %s 的配置与新版校验不兼容 需要你重新选择合法值\n' "${_name:-Snell}"
+    printf '原配置会先备份 迁移后不会重启 Snell\n\n'
+    TUI_EOF=0
+    # 问题列表从文件描述符 3 读取 循环体里的选择与输入要读真正的终端 (标准输入不能被替换)
+    printf '%s\n' "$_p" > "$SNELL_STAGING/compat.problems"
+    while IFS='|' read -r _t _k _v _w <&3; do
+        [ -n "$_t" ] || continue
+        printf '参数 %s 当前值 %s\n原因 %s\n' "$_k" "${_v:-(空)}" "$_w"
+        _opts=$(_snell_compat_options "$_t")
+        _rec=$(printf '%s' "$_opts" | cut -d'|' -f2)
+        _list=$(printf '%s' "$_opts" | cut -d'|' -f1)
+        case $_t in
+            pref|conflict|mode|ipv6)
+                _items="$_rec|$_rec (推荐 $(printf '%s' "$_opts" | cut -d'|' -f3))"
+                for _o in $_list; do
+                    [ "$_o" = "$_rec" ] || _items="$_items
+$_o|$_o"
+                done
+                _tui_pick "请选择 $_k 的合法值" "$_items" || { printf '已取消 没有改动任何文件\n'; return 3; }
+                case $_t in
+                    conflict) printf 'set|ipv-preference|%s\nset|dns-ip-preference|%s\n' "$TUI_KEY" "$TUI_KEY" >> "$_acts" ;;
+                    *) printf 'set|%s|%s\n' "$_k" "$TUI_KEY" >> "$_acts" ;;
+                esac
+                ;;
+            dns|iface)
+                _tui_pick "请选择 $_k 的处理方式" "移除|移除 $_k 项 (推荐 $(printf '%s' "$_opts" | cut -d'|' -f3))
+输入|重新输入 $_k 的值" || { printf '已取消 没有改动任何文件\n'; return 3; }
+                if [ "$TUI_KEY" = 移除 ]; then
+                    printf 'del|%s\n' "$_k" >> "$_acts"
+                else
+                    while :; do
+                        tui_ask "新的 $_k 值（留空取消）："
+                        [ -n "$TUI_IN" ] || { printf '已取消 没有改动任何文件\n'; return 3; }
+                        if { [ "$_t" = dns ] && _snell_valid_dns "$TUI_IN"; } || { [ "$_t" = iface ] && _snell_valid_iface "$TUI_IN"; }; then break; fi
+                        printf '输入无效\n'
+                    done
+                    printf 'set|%s|%s\n' "$_k" "$TUI_IN" >> "$_acts"
+                fi
+                ;;
+            unknown)
+                _tui_pick "请选择未知键 $_k 的处理方式" "删除|删除 $_k 这一行 (推荐 官方二进制会忽略它 不改变运行行为)
+取消|保留并取消更新" || { printf '已取消 没有改动任何文件\n'; return 3; }
+                if [ "$TUI_KEY" = 删除 ]; then printf 'del|%s\n' "$_k" >> "$_acts"; else printf '已取消 没有改动任何文件\n'; return 3; fi
+                ;;
+        esac
+        printf '\n'
+    done 3< "$SNELL_STAGING/compat.problems"
+    printf '将执行的修改\n'
+    sed -e 's/^set|\([^|]*\)|\(.*\)$/  设置 \1 = \2/' -e 's/^del|\(.*\)$/  删除 \1/' "$_acts"
+    tui_confirm "原配置会先备份 迁移后用新校验器验证 不重启 Snell" || { printf '已取消 没有改动任何文件\n'; return 3; }
+    APM_BACKUP_KEEP=${APM_BACKUP_KEEP:-10}
+    export APM_BACKUP_KEEP
+    _bak=$(txn_backup "$_c") || { apm_err "备份原配置失败 没有改动任何文件"; return 1; }
+    _cand=$(txn_new_candidate "$_c") || return 1
+    _snell_compat_edit "$_c" "$_acts" "$_cand" || { rm -f -- "$_cand"; apm_err "生成候选配置失败 没有改动任何文件"; return 1; }
+    _snell_chown "root:$SNELL_GROUP" "$_cand"
+    chmod 640 -- "$_cand"
+    txn_commit "$_c" "$_cand" snell_validate_config
+    _rc=$?
+    if [ "$_rc" != 0 ]; then
+        apm_err "迁移后的配置仍未通过校验 原配置没有改动 (备份 $_bak)"
+        return 1
+    fi
+    printf '配置已迁移并通过新校验器验证 原配置备份在 %s\n' "$_bak"
+    printf 'Snell 没有重启 运行中的进程继续使用启动时读取的值 如果你选的值与它实际使用的值不同 重启 Snell 后生效\n'
+    printf 'APM-COMPAT-BACKUP=%s\nAPM-COMPAT-CONF=%s\n' "$_bak" "$_c" >> "${APM_COMPAT_REPORT:-/dev/stdout}"
+    return 0
+}
+
 tui_snell_config_menu() {
     local _pw
     while :; do
@@ -2010,14 +2157,36 @@ tui_snell_config_menu() {
         _tui_header "Snell 修改配置"
         _tui_do snell_cli config show
         printf '\n'
-        tui_choose "listen|修改 listen
-mode|修改 mode
+        tui_choose "mode|修改协议模式 mode
+dnspref|修改 DNS 地址族偏好
+dns|设置自定义 DNS 服务器
 psk|修改 PSK
+name|修改实例名称 (客户端导出的标签)
+listen|修改 listen
 port|修改端口（保留所有监听地址）
 family|切换监听方式（ipv4 ipv6 dual）" "返回"
         case $TUI_KEY in
             back) return 0 ;;
-            listen|mode|port|family)
+            mode)
+                _tui_need_root || continue
+                _tui_pick_mode || { _tui_wait; continue; }
+                _tui_do snell_cli config set mode "$TUI_KEY"
+                _tui_done
+                ;;
+            dnspref)
+                _tui_need_root || continue
+                _tui_pick_dnspref || { _tui_wait; continue; }
+                _tui_do snell_cli config set dns-ip-preference "$TUI_KEY"
+                _tui_done
+                ;;
+            dns)
+                _tui_need_root || continue
+                tui_ask "自定义 DNS 服务器 (IPv4 或 IPv6 地址 逗号分隔 不带端口 输入 - 恢复默认 留空取消)："
+                [ -n "$TUI_IN" ] || continue
+                if [ "$TUI_IN" = - ]; then _tui_do snell_cli config set --unset dns; else _tui_do snell_cli config set dns "$TUI_IN"; fi
+                _tui_done
+                ;;
+            name|listen|port|family)
                 _tui_need_root || continue
                 tui_ask "新的 $TUI_KEY 值（留空取消）："
                 [ -n "$TUI_IN" ] || continue
@@ -2041,23 +2210,115 @@ family|切换监听方式（ipv4 ipv6 dual）" "返回"
     done
 }
 
+# 安装: 逐项确认关键技术参数 每项直接回车采用默认值 最后显示最终部署配置并确认
 _tui_snell_install() {
-    local _pw _port
+    local _pw _port _mode _dns _name _phost _pport _stls _hs _line
     _tui_need_root || return 0
+    TUI_EOF=0
     tui_ask "端口（留空随机选择）："
     _port=$TUI_IN
-    tui_read_secret "PSK（留空自动生成）：" || { _tui_wait; return 0; }
+    tui_read_secret "PSK（留空自动生成 32 位随机 PSK）：" || { _tui_wait; return 0; }
     _pw=$TUI_SECRET
     TUI_SECRET=
+    _tui_pick_mode || { _pw=; _tui_wait; return 0; }
+    _mode=$TUI_KEY
+    _tui_pick_dnspref || { _pw=; _tui_wait; return 0; }
+    _dns=$TUI_KEY
+    tui_ask "实例名称（客户端导出的标签 留空使用 Snell）："
+    _name=$TUI_IN
+    tui_ask "客户端连接的公网地址（域名或 IP 留空稍后设置）："
+    _phost=$TUI_IN
+    _pport=
+    if [ -n "$_phost" ]; then
+        tui_ask "客户端连接的公网端口（NAT 映射后的端口 留空使用监听端口）："
+        _pport=$TUI_IN
+    fi
+    _tui_pick "ShadowTLS 前置层 (可选 默认不启用)" "no|不启用
+yes|启用 (Snell 改为只监听回环 公网入口由 ShadowTLS 提供)" || { _pw=; _tui_wait; return 0; }
+    _stls=$TUI_KEY
+    _hs=
+    if [ "$_stls" = yes ]; then
+        tui_ask "ShadowTLS 握手服务器 (低延迟 受信任 支持 TLS 1.3 的常用站点 例如 www.example.com 或 主机:端口)："
+        _hs=$TUI_IN
+        [ -n "$_hs" ] || { _pw=; printf '没有握手服务器 已取消\n'; _tui_wait; return 0; }
+    fi
+    printf '\n最终部署配置\n'
+    printf '  端口：%s\n  PSK：%s\n  mode：%s\n  DNS 地址族偏好：%s\n  实例名称：%s\n  客户端连接地址：%s\n  ShadowTLS：%s\n' \
+        "${_port:-随机}" "$([ -n "$_pw" ] && printf '自定义' || printf '自动生成')" "$_mode" "$_dns" "${_name:-Snell}" \
+        "$([ -n "$_phost" ] && printf '%s:%s' "$_phost" "${_pport:-监听端口}" || printf '稍后设置')" "$([ "$_stls" = yes ] && printf '启用 握手服务器 %s' "$_hs" || printf '不启用')"
+    tui_confirm "" || { _pw=; _tui_wait; return 0; }
     set --
     [ -z "$_port" ] || set -- --port "$_port"
+    set -- "$@" --mode "$_mode" --dns-ip-preference "$_dns"
+    [ -z "$_name" ] || set -- "$@" --name "$_name"
+    [ -z "$_phost" ] || set -- "$@" --public-host "$_phost" --public-port "${_pport:-${_port:-0}}"
+    if [ -n "$_phost" ] && [ -z "$_pport" ] && [ -z "$_port" ]; then
+        # 端口随机时公网端口未知 先不写 endpoint
+        set -- --mode "$_mode" --dns-ip-preference "$_dns"
+        [ -z "$_name" ] || set -- "$@" --name "$_name"
+        printf '提示：监听端口是随机的 公网端口需要安装后用 snell endpoint set 设置\n'
+    fi
     if [ -z "$_pw" ]; then
         _tui_do snell_cli install "$@"
     else
         _tui_do_secret "$_pw" snell_cli install "$@" --psk-stdin
     fi
     _pw=
+    if [ "$_stls" = yes ] && core_discover snell && [ "$CF_MANAGED" = yes ]; then
+        printf '\n启用 ShadowTLS\n'
+        _tui_do snell_cli shadowtls enable --handshake "$_hs"
+        printf '\n客户端配置 (含凭据 请自行保存)\n'
+        _tui_do snell_cli export surge
+    fi
     _tui_page
+}
+
+# ShadowTLS 前置层菜单
+tui_snell_stls_menu() {
+    local _hs _pw
+    while :; do
+        _tui_clear
+        _tui_header "Snell ShadowTLS 前置层"
+        _tui_do snell_cli shadowtls status
+        printf '\n'
+        if stls_enabled; then
+            tui_choose "handshake|修改握手服务器
+port|修改公网入口端口
+password|重新生成 ShadowTLS 密码
+disable|禁用 ShadowTLS (Snell 恢复公网监听)" "返回"
+        else
+            tui_choose "enable|启用 ShadowTLS" "返回"
+        fi
+        case $TUI_KEY in
+            back) return 0 ;;
+            enable)
+                _tui_need_root || continue
+                tui_ask "ShadowTLS 握手服务器 (主机 或 主机:端口 留空取消)："
+                _hs=$TUI_IN
+                [ -n "$_hs" ] || continue
+                _tui_do snell_cli shadowtls enable --handshake "$_hs"
+                _tui_page
+                ;;
+            handshake|port)
+                _tui_need_root || continue
+                tui_ask "新的 $TUI_KEY 值（留空取消）："
+                [ -n "$TUI_IN" ] || continue
+                _tui_do snell_cli shadowtls set "$TUI_KEY" "$TUI_IN"
+                _tui_done
+                ;;
+            password)
+                _tui_need_root || continue
+                _tui_do snell_cli shadowtls set password --generate
+                _tui_page
+                ;;
+            disable)
+                _tui_need_root || continue
+                tui_confirm "将停止 ShadowTLS 并让 Snell 恢复原来的公网监听 客户端需要改回不带 ShadowTLS 的配置" || continue
+                _tui_do snell_cli shadowtls disable
+                _tui_page
+                ;;
+        esac
+    done
 }
 
 # Snell 的客户端信息: 一步直达, 直接显示完整连接信息 (含 PSK), 不需要先设置客户端连接地址
@@ -2287,6 +2548,7 @@ start|启动"
                 _items="$_items
 config|修改配置
 net|网络功能
+shadowtls|ShadowTLS 前置层
 log|查看日志
 client|查看连接信息（含 PSK）
 update|更新
@@ -2301,6 +2563,7 @@ uninstall|卸载"
             start|stop|restart) _tui_core_lifecycle snell "$TUI_KEY" ;;
             config) tui_snell_config_menu ;;
             net) tui_snell_netgroup_menu ;;
+            shadowtls) tui_snell_stls_menu ;;
             log) _tui_log snell ;;
             client) _tui_do _tui_snell_info; _tui_page ;;
             update)

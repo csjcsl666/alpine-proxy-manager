@@ -142,18 +142,18 @@ assert_contains "页面: 一致" "$menu" "状态说明：实际监听与配置�
 assert_not_contains "页面: 一致时没有异常" "$menu" "监听缺失"
 
 printf '== 修改其他字段不丢监听\n'
-printf 'dns-ip-preference = ipv4-first\n' >> "$(CONF)"
+if grep -q '^dns-ip-preference' "$(CONF)"; then sed -i 's/^dns-ip-preference = .*/dns-ip-preference = ipv4-only/' "$(CONF)"; else printf 'dns-ip-preference = ipv4-only\n' >> "$(CONF)"; fi
 cp "$(CONF)" "$T_TMP/m1.before"
 printf '%s\n' "$PSK_B" | "$PM" snell config set psk --stdin >/dev/null 2>&1
 assert_eq "改 PSK: 监听不变" "0.0.0.0:20001,[::]:20001" "$(LISTEN)"
 assert_contains "改 PSK: PSK 确实变了" "$(cat "$(CONF)")" "psk = $PSK_B"
-assert_contains "改 PSK: 未知字段保留" "$(cat "$(CONF)")" "dns-ip-preference = ipv4-first"
+assert_contains "改 PSK: 未知字段保留" "$(cat "$(CONF)")" "dns-ip-preference = ipv4-only"
 "$PM" snell config set psk --generate >/dev/null 2>&1
 assert_eq "自动生成 PSK: 监听不变" "0.0.0.0:20001,[::]:20001" "$(LISTEN)"
-assert_contains "自动生成 PSK: 未知字段保留" "$(cat "$(CONF)")" "dns-ip-preference = ipv4-first"
+assert_contains "自动生成 PSK: 未知字段保留" "$(cat "$(CONF)")" "dns-ip-preference = ipv4-only"
 "$PM" snell config set mode default >/dev/null 2>&1
 assert_eq "改 mode: 监听不变" "0.0.0.0:20001,[::]:20001" "$(LISTEN)"
-assert_contains "改 mode: 未知字段保留" "$(cat "$(CONF)")" "dns-ip-preference = ipv4-first"
+assert_contains "改 mode: 未知字段保留" "$(cat "$(CONF)")" "dns-ip-preference = ipv4-only"
 assert_eq "改 mode: 文件只多出备份, 行数不变" "$(wc -l < "$T_TMP/m1.before" | tr -d ' ')" "$(wc -l < "$(CONF)" | tr -d ' ')"
 assert_eq "改 PSK 后权限不变" "640" "$(stat -c %a "$(CONF)")"
 core_discover snell
@@ -183,7 +183,7 @@ out=$("$PM" snell config set port 20021 2>&1); rc=$?
 assert_eq "改端口成功" 0 "$rc"
 assert_eq "改端口: 两个地址一起变, 顺序不变" "0.0.0.0:20021,[::]:20021" "$(LISTEN)"
 assert_contains "改端口: 提示 IPv6 只是本机监听" "$out" "公网 IPv6 能否到达"
-assert_contains "改端口: 未知字段保留" "$(cat "$(CONF)")" "dns-ip-preference = ipv4-first"
+assert_contains "改端口: 未知字段保留" "$(cat "$(CONF)")" "dns-ip-preference = ipv4-only"
 core_discover snell
 assert_contains "改端口后: 实际 IPv4" "$CF_LISTEN" "tcp 0.0.0.0:20021"
 assert_contains "改端口后: 实际 IPv6" "$CF_LISTEN" "tcp [::]:20021"

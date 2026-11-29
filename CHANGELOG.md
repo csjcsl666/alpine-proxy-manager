@@ -1,5 +1,32 @@
 # 更新记录
 
+## 1.0.0 开发中 (Snell 专项 未发布)
+
+### 新增
+
+- Snell 默认版本改为官方 v6.0.0 正式版 它与 v6.0.0rc2 的 zip 与二进制哈希相同 已有 rc2 实例不受影响 不需要重装
+- 协议模式 `mode` 支持 `default` `unshaped` `unsafe-raw` 安装与修改都有明确选择 `unsafe-raw` 有风险警告
+- DNS 地址族偏好 `dns-ip-preference` 五个官方取值 可在安装与修改时设置 自定义 DNS `dns` 可设置与移除 实例名称 `name`
+- 配置键校验改为以官方 v6.0.0 为准 手工写入的官方合法键 `dns` `egress-interface` `ipv6` `ipv-preference` 不再使其无法管理 非法取值 未知键 别名与主键取值冲突一律拒绝 `dns` 带端口或非地址会使官方二进制崩溃 所以严格校验
+- PSK 校验对齐官方 12 到 255 字节 限定可打印 ASCII 不含空白 旧的 16 到 128 位字母数字 PSK 仍然有效
+- 实例查看展示 mode 与 DNS 偏好 来源区分配置文件值与官方默认值 磁盘配置在服务启动后被修改过时提示 不当作生效配置
+- 导出 `snell export surge` `snell export url` 与 info 里的客户端配置 统一数据来源 Public Endpoint 优先 安装完成后自动给出 仅当 PSK 是本次生成并已显示时
+- ShadowTLS v3 可选前置层 `snell shadowtls enable|disable|set|status` 独立 OpenRC 服务 JSON 配置文件传密码 事务式启用 禁用与修改 失败回滚
+- TUI 安装流程逐项确认 mode DNS 偏好 实例名称 客户端连接地址 ShadowTLS 并在最终确认前显示部署配置 新增 ShadowTLS 菜单
+
+### 更新兼容性 (历史技术债务清理)
+
+- 更新跨过 Snell 配置规范的生效版本 (从 0.9.x 或更早升级到 1.0.0 跳过中间版本同样触发) 时 在新版接管之前检测已有 Snell 配置 合法直接通过 不合法则展示异常参数与合法选项 用户重新选择后自动备份 验证 再继续更新 取消或失败整体恢复 非交互环境安全中止
+- 新增 `snell compat-check` 与 `snell compat-migrate` 以及规则注册入口 `proxy-manager compat` 更新之后仍保留修复能力
+- 安装器在旧版 manager update 捕获输出时改用控制终端交互 Snell 写锁在祖先进程持有时可重入 (旧版 manager update 持锁调用新安装器)
+- 实测 从真实历史 Tag v0.5.0 v0.5.1 v0.5.2 v0.6.0 v0.7.0 v0.8.0 v0.9.0 v0.9.7 直接升级到模拟的 1.0.0 与 1.0.1
+
+### 兼容性
+
+- 已有 Snell 实例与配置原样读取 不改写 升级 Manager 不重启 Snell
+- 全新安装的配置会显式写入 `mode` 与 `dns-ip-preference` 默认值 (与官方向导生成的模板一致)
+- 有 Public Endpoint 时 `snell export info` 以它为准 之前一律按需查询公网 IP
+
 ## v0.9.7
 
 Snell 多地址监听 IPv4 IPv6 双栈完整支持

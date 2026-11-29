@@ -952,7 +952,7 @@ _cx_load_snell_creds() {
     _c=$(env_path "$SNELL_CONF")
     [ -f "$_c" ] || { apm_err "没有找到 Snell 配置 $SNELL_CONF"; return 1; }
     [ -r "$_c" ] || { apm_err "无法读取 $SNELL_CONF (需要 root)"; return 1; }
-    snell_validate_config "$_c" || { apm_err "Snell 配置无效, 拒绝导出"; return 1; }
+    snell_validate_config "$_c" || { apm_err "Snell 配置无效, 拒绝导出 (可执行 proxy-manager snell compat-migrate 重新选择合法值 它会先备份原配置)"; return 1; }
     CX_ID=snell
     CX_TYPE=snell
     CX_PASS=$(sed -n 's/^[[:space:]]*psk[[:space:]]*=[[:space:]]*//p' "$_c" | head -n 1 | sed 's/[[:space:]]*$//')
@@ -1038,8 +1038,129 @@ snell_endpoint() { # [show | set HOST PORT | clear]
     printf '没有修改 Snell 配置, Snell 没有重启 (客户端连接地址只用于导出)\n'
 }
 
-snell_export() { # show | secret | info [--secret]
-    local _act _ip _sec
+# 字节级百分号编码 (UTF-8 逐字节), 只保留非保留字符 A-Za-z0-9 . _ ~ -
+_cx_pctb() { # VALUE
+    printf '%s' "$1" | od -An -v -tx1 | awk '
+        BEGIN { hex = "0123456789abcdef" }
+        {
+            for (i = 1; i <= NF; i++) {
+                v = (index(hex, substr($i, 1, 1)) - 1) * 16 + (index(hex, substr($i, 2, 1)) - 1)
+                if ((v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 46 || v == 95 || v == 126 || v == 45) printf "%c", v
+                else printf "%%%02X", v
+            }
+        }'
+}
+
+# Snell 导出的统一事实来源: 配置文件 (生效值 含默认来源) Manager 元数据 ShadowTLS 状态文件 Public Endpoint
+# 设置 SF_PSK SF_MODE SF_MODE_SRC SF_DNSPREF SF_DNSPREF_SRC SF_NAME SF_VERSION SF_LISTEN SF_STLS (yes|no) 与 SF_STLS_* SF_HOST SF_PORT SF_HOST_SRC
+# 展示与导出都只调用这一个函数 保证 info show surge url 一致
+_cx_snell_facts() {
+    local _c _r _m _e
+    _cx_load_snell_creds || return 1
+    _c=$(env_path "$SNELL_CONF")
+    SF_PSK=$CX_PASS
+    SF_LISTEN=$CX_LISTEN
+    _r=$(snell_effective_mode "$_c"); SF_MODE=${_r% *}; SF_MODE_SRC=${_r#* }
+    _r=$(snell_effective_dnspref "$_c"); SF_DNSPREF=${_r% *}; SF_DNSPREF_SRC=${_r#* }
+    SF_NAME=$(kv_get "$(core_meta_file snell)" instance_name)
+    [ -n "$SF_NAME" ] || SF_NAME=Snell
+    case ${CF_VERSION_REPORTED:-} in
+        v6.*) SF_VERSION=6 ;;
+        *) apm_err "只支持导出 Snell v6 的客户端配置 (当前版本 ${CF_VERSION_REPORTED:-未知})"; return 1 ;;
+    esac
+    SF_STLS=no; SF_STLS_PW=; SF_STLS_SNI=; SF_STLS_PORT=; SF_STLS_BACKEND=
+    if command -v stls_enabled >/dev/null 2>&1 && stls_enabled; then
+        SF_STLS=yes
+        _m=$(_stls_file)
+        SF_STLS_PW=$(kv_get "$_m" password)
+        SF_STLS_SNI=$(kv_get "$_m" handshake_host)
+        SF_STLS_PORT=$(kv_get "$_m" listen_port)
+        SF_STLS_BACKEND=$(kv_get "$_m" backend_port)
+    fi
+    SF_HOST=; SF_PORT=; SF_HOST_SRC=
+    _e=$(_cx_snell_ep_file)
+    if [ -f "$_e" ] && client_endpoint_check "$_e" >/dev/null 2>&1; then
+        SF_HOST=$(kv_get "$_e" public.host); SF_PORT=$(kv_get "$_e" public.port); SF_HOST_SRC=endpoint
+    fi
+    return 0
+}
+
+# 解析公网连接地址: Public Endpoint 优先, 没有设置时按需查询服务器公网 IP (只读 不保存)
+# 端口 没有 Endpoint 时取 ShadowTLS 公网入口端口 或 Snell 的第一个监听端口 (NAT 下可能不同 输出里会提醒)
+_cx_snell_resolve_host() {
+    local _ip
+    if [ -z "$SF_PORT" ]; then
+        if [ "$SF_STLS" = yes ]; then SF_PORT=$SF_STLS_PORT; else SF_PORT=$(_snell_ports_of "$SF_LISTEN" | awk '{ print $1 }'); fi
+    fi
+    if [ -z "$SF_HOST" ]; then
+        _ip=$(client_public_ip_auto) || _ip=
+        [ -n "$_ip" ] || { apm_err "无法确定服务器公网地址: 请先执行 snell endpoint set 主机 端口"; return 1; }
+        SF_HOST=$_ip
+        SF_HOST_SRC=lookup
+    fi
+}
+
+# PSK 能否安全写进 Surge 单行: 逗号 引号 反斜杠 空白会破坏参数分隔 Surge 对它们的转义规则没有官方说明
+_cx_snell_psk_surge_ok() {
+    case $1 in
+        *,*|*\"*|*\'*|*\\*|*' '*) return 1 ;;
+    esac
+    return 0
+}
+
+_cx_snell_surge_name() { printf '%s' "$SF_NAME" | tr ',=' '--'; }
+
+# Surge 单行 (Surge 手册 Proxy Protocols Snell 与 TLS and Shadow TLS) 只使用官方文档记录的参数
+_cx_snell_surge_line() {
+    _cx_snell_psk_surge_ok "$SF_PSK" || { apm_err "PSK 含有逗号 引号 反斜杠或空白, 无法安全写入 Surge 单行 请用 snell config set psk --generate 重新生成"; return 1; }
+    printf '%s = snell, %s, %s, psk=%s, version=%s, mode=%s' "$(_cx_snell_surge_name)" "$SF_HOST" "$SF_PORT" "$SF_PSK" "$SF_VERSION" "$SF_MODE"
+    if [ "$SF_STLS" = yes ]; then
+        printf ', shadow-tls-password=%s, shadow-tls-sni=%s, shadow-tls-version=3' "$SF_STLS_PW" "$SF_STLS_SNI"
+    fi
+    printf '\n'
+}
+
+# snell:// 分享链接
+# 依据 Surge 手册 Importing from Share Links: snell:// 导入为 Snell 且缺省 version 为 4 所以必须显式写 version
+#      Potatso 文档记录的基础格式 snell://psk@host:port?version=N#name psk 百分号编码 IPv6 方括号 名称作 fragment
+# 官方没有记录 mode 与 ShadowTLS 的链接参数 在真实 Surge 6 导入测试确认之前 不生成含这些参数的链接 不得静默丢弃必要参数
+# 测试样例见 docs/research/snell-uri-compat-tests.md
+_cx_snell_url() {
+    if [ "$SF_MODE" != default ]; then
+        apm_err "当前 mode 是 $SF_MODE: snell:// 链接目前只能表达 version 没有已确认的 mode 参数 (链接导入后会变成 default 而无法连接) 请使用 snell export surge"
+        return 3
+    fi
+    if [ "$SF_STLS" = yes ]; then
+        apm_err "已启用 ShadowTLS: snell:// 链接目前没有已确认的 ShadowTLS 参数 (链接导入后会丢失 ShadowTLS 而无法连接) 请使用 snell export surge"
+        return 3
+    fi
+    printf 'snell://%s@%s:%s?version=%s#%s\n' "$(_cx_pctb "$SF_PSK")" "$(_cx_host_uri "$SF_HOST")" "$SF_PORT" "$SF_VERSION" "$(_cx_pctb "$SF_NAME")"
+}
+
+_cx_snell_print_params() { # secret yes|no
+    printf '协议：Snell\n'
+    printf '实例名称：%s\n' "$SF_NAME"
+    printf 'Snell 版本：%s (%s)\n' "$SF_VERSION" "${CF_VERSION_REPORTED:-未知}"
+    printf '服务器：%s\n' "${SF_HOST:--}"
+    printf '端口：%s\n' "${SF_PORT:--}"
+    printf 'mode：%s (%s)\n' "$SF_MODE" "$( [ "$SF_MODE_SRC" = config ] && printf '配置文件' || printf '官方默认值 配置文件未写')"
+    printf 'DNS 地址族偏好：%s (%s) 只影响服务器访问目标时的地址选择\n' "$SF_DNSPREF" "$(case $SF_DNSPREF_SRC in config) printf '配置文件' ;; alias) printf '配置文件 ipv-preference 别名' ;; deprecated-ipv6) printf '由已弃用的 ipv6 键推导' ;; *) printf '官方默认值 配置文件未写' ;; esac)"
+    if [ "$SF_STLS" = yes ]; then
+        printf 'ShadowTLS：已启用 (v3) 公网入口端口 %s 握手服务器 %s\n' "$SF_STLS_PORT" "$SF_STLS_SNI"
+    else
+        printf 'ShadowTLS：未启用\n'
+    fi
+    if [ "$1" = yes ]; then
+        printf 'PSK：%s\n' "$SF_PSK"
+        [ "$SF_STLS" != yes ] || printf 'ShadowTLS 密码：%s\n' "$SF_STLS_PW"
+    else
+        printf 'PSK：已配置\n'
+        [ "$SF_STLS" != yes ] || printf 'ShadowTLS 密码：已配置\n'
+    fi
+}
+
+snell_export() { # surge | url | info [--secret] | show [--secret] | secret
+    local _act _sec
     _act=${1:-show}
     [ $# -eq 0 ] || shift
     _sec=no
@@ -1049,32 +1170,46 @@ snell_export() { # show | secret | info [--secret]
     [ $# -eq 0 ] || { apm_err "$_act 不需要参数"; return 2; }
     case $_act in
         secret)
-            _cx_load_snell_creds || return 1
+            _cx_snell_facts || return 1
             _cx_warn_secret
-            _cx_r_secret
+            printf 'psk：%s\n' "$SF_PSK"
+            [ "$SF_STLS" != yes ] || printf 'shadow-tls-password：%s\n' "$SF_STLS_PW"
+            ;;
+        surge|url)
+            _cx_snell_facts || return 1
+            _cx_snell_resolve_host || return 1
+            _cx_warn_secret
+            if [ "$_act" = surge ]; then _cx_snell_surge_line || return 1; else _cx_snell_url || return $?; fi
+            [ "$SF_HOST_SRC" != lookup ] || printf '提示：服务器地址来自公网 IP 查询 (未设置客户端连接地址) NAT 环境请用 snell endpoint set 设置对外地址与端口\n' >&2
             ;;
         show)
-            _cx_load_snell_creds || return 1
+            _cx_snell_facts || return 1
             _cx_snell_need_endpoint || return 1
-            CX_SHOW_SECRET=$_sec
+            SF_HOST=$CX_HOST; SF_PORT=$CX_PORT
             [ "$_sec" != yes ] || _cx_warn_secret
-            _cx_r_show
-            CX_SHOW_SECRET=no
-            printf '  Snell 客户端协议版本：由客户端按服务端版本选择 (没有确认的对应关系, 不在这里猜测)\n'
+            _cx_snell_print_params "$_sec"
+            printf '说明：连接地址是你保存的设置，APM 不检查 NAT、防火墙与公网可达性 (未验证)\n'
             ;;
         info)
-            # 不依赖 Public Endpoint: 公网 IP 按需查询, 端口与版本来自 Snell 现有配置与发现事实, 只读, 不写任何文件, 不重启
-            _cx_load_snell_creds || return 1
-            _ip=$(client_public_ip_auto) || _ip=
+            # 不依赖 Public Endpoint: 公网 IP 按需查询, 只读, 不写任何文件, 不重启
+            _cx_snell_facts || return 1
+            _cx_snell_resolve_host || SF_HOST=
+            [ "$_sec" != yes ] || _cx_warn_secret
             printf 'Snell 连接信息\n'
-            printf '公网 IP：%s\n' "${_ip:-获取失败}"
-            # 双栈配置 (0.0.0.0:P,[::]:P) 同一端口只写一次
-            printf '监听端口：%s\n' "$(_snell_ports_of "$CX_LISTEN" | tr ' ' '\n' | sort -un | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
-            printf 'Snell 版本：%s\n' "${CF_VERSION_REPORTED:-未知}"
-            if [ "$_sec" = yes ]; then _cx_warn_secret; printf 'PSK：%s\n' "$CX_PASS"; else printf 'PSK：已配置\n'; fi
+            [ -n "$SF_HOST" ] || SF_HOST='获取失败'
+            _cx_snell_print_params "$_sec"
+            printf '监听配置：%s\n' "$SF_LISTEN"
+            [ "$SF_HOST_SRC" != lookup ] || printf '说明：服务器地址来自公网 IP 查询 NAT 环境以 snell endpoint 设置的对外地址为准\n'
+            # 含凭据的完整信息顺带给出客户端配置 (同一份事实 只查询一次公网地址)
+            if [ "$_sec" = yes ] && [ "$SF_HOST" != 获取失败 ]; then
+                printf '\nSurge 单行配置\n'
+                _cx_snell_surge_line 2>&1 || :
+                printf '\nsnell:// 分享链接\n'
+                _cx_snell_url 2>&1 || :
+            fi
             ;;
-        sing-box|url|qr)
-            apm_err "Snell 没有 sing-box 出站, 也没有稳定的通用分享 URI, 只提供 export info show secret"
+        sing-box|qr)
+            apm_err "Snell 导出只提供 surge url info show secret (sing-box 与二维码不在 1.0.0 的 Snell 范围)"
             return 3
             ;;
         *) apm_err "未知的 export 操作: $_act"; return 2 ;;

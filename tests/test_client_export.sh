@@ -448,18 +448,18 @@ IP_LOG=$T_TMP/ip_ce.log
 export IP_LOG
 out=$(APM_DOWNLOADER=$IPMOCK "$PM" snell export info 2>&1)
 assert_contains "info 不需要 endpoint 就能用" "$out" "Snell 连接信息"
-assert_contains "info 公网 IP 来自查询" "$out" "公网 IP：93.184.216.34"
-assert_contains "info 监听端口来自 Snell 配置" "$out" "监听端口：20000"
-assert_contains "info Snell 版本" "$out" "Snell 版本：v6.0.0"
+assert_contains "info 公网 IP 来自查询" "$out" "服务器：93.184.216.34"
+assert_contains "info 监听端口来自 Snell 配置" "$out" "端口：20000"
+assert_contains "info Snell 版本" "$out" "Snell 版本：6 (v6.0.0)"
 assert_contains "info PSK 只显示已配置" "$out" "PSK：已配置"
 assert_not_contains "info 不含 PSK" "$out" "SnellClientPsk0123456789abcdef"
 assert_not_contains "info 不要求 endpoint" "$out" "尚未配置客户端连接地址"
 assert_contains "info 查询走 HTTPS" "$(cat "$IP_LOG")" "https://"
 out=$(IP_MODE=bad APM_DOWNLOADER=$IPMOCK "$PM" snell export info 2>&1)
-assert_contains "info 无效响应降级" "$out" "公网 IP：获取失败"
-assert_contains "info 降级时端口仍显示" "$out" "监听端口：20000"
+assert_contains "info 无效响应降级" "$out" "服务器：获取失败"
+assert_contains "info 降级时端口仍显示" "$out" "端口：20000"
 out=$(IP_MODE=fail APM_DOWNLOADER=$IPMOCK "$PM" snell export info 2>&1)
-assert_contains "info 网络失败降级" "$out" "公网 IP：获取失败"
+assert_contains "info 网络失败降级" "$out" "服务器：获取失败"
 APM_DOWNLOADER=$IPMOCK IP_MODE=fail "$PM" snell export info >/dev/null 2>&1
 assert_eq "info 查询失败时命令本身仍成功" 0 $?
 assert_fail "info 没有创建 endpoint" test -e "$A/etc/alpine-proxy-manager/snell-endpoint.conf"
@@ -482,7 +482,7 @@ assert_eq "Snell set 没有改配置" "$SC0" "$(cksum < "$A/etc/snell/snell-serv
 assert_eq "Snell set 没有重启" "$SRS0" "$(grep -c '^snell restart$' "$K/calls" 2>/dev/null || true)"
 assert_eq "Snell set 没有换 PID" "$SPID0" "$(core_discover snell; printf '%s' "$CF_PID")"
 assert_eq "endpoint 文件 0600" 600 "$(stat -c %a "$A/etc/alpine-proxy-manager/snell-endpoint.conf")"
-for a in sing-box url qr; do
+for a in sing-box qr; do
     "$PM" snell export $a >/dev/null 2>&1
     assert_eq "Snell export $a 返回 3" 3 $?
 done

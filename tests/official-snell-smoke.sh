@@ -4,7 +4,7 @@
 # 不属于 tests/run.sh, 单元测试不依赖网络, 由 CI 单独的 job 执行
 set -eu
 
-TAG=${1:-v6.0.0rc2}
+TAG=${1:-v6.0.0}
 apk add --no-cache gcompat libstdc++ libgcc unzip wget >/dev/null
 
 case $(uname -m) in

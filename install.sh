@@ -25,7 +25,7 @@
 #   APM_ROOT     安装根目录, 默认 /, 测试用
 #   APM_VERBOSE  设为 1 时输出下载与磁盘占用
 #   以下仅供测试: APM_ARCHIVE_URL APM_DOWNLOADER APM_SYSROOT APM_EUID APM_ARCH
-#                 APM_MIN_FREE_KIB APM_DOWNLOAD_TRIES APM_FAULT
+#                 APM_MIN_FREE_KIB APM_DOWNLOAD_TRIES APM_FAULT APM_COMPAT_NO_DEVTTY
 
 APM_DEFAULT_REPO="csjcsl666/alpine-proxy-manager"
 APM_DEFAULT_REF="main"
@@ -84,7 +84,37 @@ validate_source_params() {
     printf '%s' "$REF" | grep -Eq '^[A-Za-z0-9._/-]+$' || die "APM_REF 格式无效: $REF"
 }
 
+# 历史配置兼容性迁移 (只有存在适用规则时才触发 规则注册在 lib/compat.sh)
+COMPAT_REPORT=
+COMPAT_TTY=
+COMPAT_MIGRATED=0
+INSTALL_OK=0
+
+# 迁移之后的任何失败 (包括信号) 都把迁移前的配置恢复回来 保证 兼容性迁移 与 版本更新 事务一致
+compat_restore() {
+    local _line _bak _conf
+    [ -f "$COMPAT_REPORT" ] || return 0
+    _bak=
+    while IFS= read -r _line; do
+        case $_line in
+            APM-COMPAT-BACKUP=*) _bak=${_line#APM-COMPAT-BACKUP=} ;;
+            APM-COMPAT-CONF=*)
+                _conf=${_line#APM-COMPAT-CONF=}
+                if [ -n "$_bak" ] && [ -f "$_bak" ] && [ -n "$_conf" ]; then
+                    cp -p -- "$_bak" "$_conf.compat-restore.$$" && mv -f -- "$_conf.compat-restore.$$" "$_conf" \
+                        && printf '已恢复迁移前的配置: %s\n' "$_conf" >&2
+                fi
+                _bak=
+                ;;
+        esac
+    done < "$COMPAT_REPORT"
+    return 0
+}
+
 cleanup() {
+    if [ "$COMPAT_MIGRATED" = 1 ] && [ "$INSTALL_OK" != 1 ]; then
+        compat_restore
+    fi
     [ -n "$STAGING" ] && rm -rf -- "$STAGING"
     if [ "$LOCKED" = 1 ]; then
         rm -rf -- "$LOCKDIR"
@@ -404,6 +434,58 @@ report_alias() {
     return 0
 }
 
+# 新版接管已有实例之前的配置兼容性检查 (用新版自己的代码与校验器 在触碰正式目录之前)
+#   只有存在适用规则 (源版本小于规则生效版本 目标版本不小于它) 才会检查 绝大多数更新没有任何额外动作
+#   兼容直接通过 不兼容且在交互终端 让用户选择合法值并迁移 其余情况安全中止 当前安装与配置都不变
+compat_precheck() {
+    local _from _bin _rc _out
+    [ "$INST_KIND" != none ] || return 0
+    _from=$INST_VERSION
+    [ -n "$_from" ] || _from=0.0.0
+    _bin=$STAGING/release/bin/proxy-manager
+    "$_bin" compat applicable --axis manager --from "$_from" --to "$NEW_VERSION" 2>/dev/null | grep -q . || return 0
+    _out=$("$_bin" compat check --axis manager --from "$_from" --to "$NEW_VERSION" 2>&1)
+    _rc=$?
+    case $_rc in
+        0) verbose "配置兼容性检查通过"; return 0 ;;
+        10) ;;
+        11)
+            printf '%s\n' "$_out" >&2
+            die "已有实例的配置含有只能人工处理的问题, 更新已中止, 当前安装与配置保持不变 请按上面的说明修改后重新更新"
+            ;;
+        *)
+            printf '%s\n' "$_out" >&2
+            die "配置兼容性检查失败 (退出码 $_rc), 更新已中止, 当前安装与配置保持不变"
+            ;;
+    esac
+    # 交互方式 标准输入输出都是终端就直接用 旧版 Manager 的 manager update 会捕获安装器的输出 这时标准输出不是终端
+    # 但进程仍有控制终端 (/dev/tty) 改用它交互 这样历史版本的内置更新只需要一次操作 两者都没有 (cron 无终端的 ssh 命令) 安全退出 不等待输入
+    if [ -t 0 ] && [ -t 1 ]; then
+        COMPAT_TTY=
+        printf '%s\n' "$_out"
+    elif [ "${APM_COMPAT_NO_DEVTTY:-0}" != 1 ] && ( : < /dev/tty ) 2>/dev/null && ( : > /dev/tty ) 2>/dev/null; then
+        COMPAT_TTY=/dev/tty
+        printf '%s\n' "$_out" > /dev/tty
+    else
+        printf '%s\n' "$_out" >&2
+        die "已有实例的配置与新版不兼容, 需要你在交互终端重新选择合法值, 非交互环境不会替你决定也不会等待输入 更新已中止, 当前安装与配置保持不变 请在交互终端重新运行这个安装命令 (README 里固定版本的一条命令) 或先用当前版本的 Manager 修改上面列出的参数"
+    fi
+    COMPAT_REPORT=$STAGING/compat.report
+    : > "$COMPAT_REPORT"
+    if [ -n "$COMPAT_TTY" ]; then
+        APM_COMPAT_REPORT=$COMPAT_REPORT "$_bin" compat migrate --axis manager --from "$_from" --to "$NEW_VERSION" < /dev/tty > /dev/tty 2>&1
+    else
+        APM_COMPAT_REPORT=$COMPAT_REPORT "$_bin" compat migrate --axis manager --from "$_from" --to "$NEW_VERSION"
+    fi
+    _rc=$?
+    case $_rc in
+        0) COMPAT_MIGRATED=1; say "配置迁移完成 继续更新" ;;
+        3) die "已取消, 更新中止, 当前安装与配置保持不变" ;;
+        4|11) die "配置迁移需要人工处理, 更新已中止, 当前安装与配置保持不变" ;;
+        *) COMPAT_MIGRATED=1; die "配置迁移失败, 更新已中止, 已恢复迁移前的配置" ;;
+    esac
+}
+
 # 失败回滚: PREV_ID 为空表示 current 原本不存在, PREV_LINK 为命令链接原来的目标
 rollback() {
     local _id
@@ -478,6 +560,7 @@ do_install() {
 
     build_release
     [ "${APM_FAULT:-}" = before_switch ] && die "故障注入: before_switch, 当前安装保持不变"
+    compat_precheck
 
     # 以下才开始触碰正式目录
     [ -d "$LIB" ] || CREATED_LIB=1
@@ -520,6 +603,7 @@ do_install() {
         rm -rf -- "${LIB:?}/bin" "${LIB:?}/lib" "${LIB:?}/VERSION" "${LIB:?}/BUILD"
     fi
 
+    INSTALL_OK=1
     verbose "安装目录 $(du -sk "$LIB" | awk '{ print $1 }') KiB"
     say ""
     say "Alpine Proxy Manager 安装完成"

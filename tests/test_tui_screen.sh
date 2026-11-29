@@ -253,7 +253,7 @@ for cols in 60 80; do
     assert_contains "${cols} 列: Snell 页有实际监听" "$scr" "实际监听："
     assert_contains "${cols} 列: 配置行完整" "$scr" "TCP  IPv4  0.0.0.0:20000"
     assert_contains "${cols} 列: 状态说明完整" "$scr" "状态说明：实际监听与配置一致"
-    assert_contains "${cols} 列: 菜单项完整" "$scr" "9. 卸载"
+    assert_contains "${cols} 列: 菜单项完整" "$scr" "10. 卸载"
     assert_contains "${cols} 列: 提示符完整" "$scr" "请选择："
     # 逐行宽度: 窗格里没有被截断的汉字 (tmux 会把超宽字符整体换行, 这里确认关键行没有被拆开)
     assert_not_contains "${cols} 列: 状态说明没有被拆断" "$(tmux capture-pane -p -t "$TS")" "状态说明：实际监听与$"

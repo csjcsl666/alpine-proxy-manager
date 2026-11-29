@@ -14,7 +14,7 @@ VLESS Reality 与 Trojan 不在支持计划内
 
 - 系统 仅 Alpine Linux 与 OpenRC 不支持 systemd 与其他发行版 自动测试在 Alpine 3.21 3.22 3.24 上运行 真实 VPS 验证过 3.21 其他版本没有验证
 - 架构 x86_64 已在真实 VPS 验证 sing-box 与 Snell 的官方二进制也提供 aarch64 构建 但没有在真机验证
-- Core Snell 与 sing-box 各自独立 可以只装一个 也可以都装 sing-box 默认 `v1.13.14` 同时测试了 `v1.14.2` Snell 默认 `v6.0.0rc2` 官方二进制自报 `v6.0.0`
+- Core Snell 与 sing-box 各自独立 可以只装一个 也可以都装 sing-box 默认 `v1.13.14` 同时测试了 `v1.14.2` Snell 默认 `v6.0.0` 正式版 (与此前的 `v6.0.0rc2` 是同一个二进制 哈希相同)
 - 协议 AnyTLS Hysteria2 TUIC Shadowsocks
 - 需要 root Alpine 小 VPS 通常没有 sudo 本项目不会自动提权
 
@@ -121,6 +121,7 @@ Manager 安装的 Snell 与 sing-box 称为 Managed 由 Manager 完整管理 其
 proxy-manager snell install              # 下载官方 release 安装并启动 随机端口 自动生成 PSK
 proxy-manager snell install --port 20000 --psk-stdin
 proxy-manager snell install --port 20000 --ip-family dual --psk-stdin   # 不指定时有全局 IPv6 就双栈 否则 IPv4
+proxy-manager snell install --mode unshaped --dns-ip-preference ipv4-only --name 香港 --public-host example.com --public-port 30000   # 协议模式 DNS 地址族偏好 导出标签 客户端连接地址
 proxy-manager snell status | info | log [N]
 proxy-manager snell start | stop | restart
 proxy-manager snell config               # 显示配置 PSK 脱敏
@@ -129,6 +130,11 @@ proxy-manager snell config set listen 0.0.0.0:20001,[::]:20001   # 多个监听�
 proxy-manager snell config set port 20002       # 只改端口 所有监听地址与顺序保留
 proxy-manager snell config set family dual      # ipv4 ipv6 dual 切换监听方式 沿用当前端口
 proxy-manager snell config set psk --generate
+proxy-manager snell config set mode unshaped    # default unshaped unsafe-raw 客户端的 mode 必须同步
+proxy-manager snell config set dns-ip-preference prefer-ipv4   # default prefer-ipv4 prefer-ipv6 ipv4-only ipv6-only
+proxy-manager snell config set dns 1.1.1.1,2606:4700:4700::1111   # 自定义 DNS 只接受 IP 不带端口
+proxy-manager snell config set --unset dns
+proxy-manager snell config set name 香港        # 只影响客户端导出的标签 不重启
 proxy-manager snell update [标签] [--force]
 proxy-manager snell uninstall            # 保留配置与日志
 proxy-manager snell uninstall --purge    # 同时删除配置 日志与由 Manager 创建的用户
@@ -139,9 +145,53 @@ proxy-manager snell uninstall --purge    # 同时删除配置 日志与由 Manag
 - 监听检测有两级证据 `pid` 已按服务进程自己的 socket 确认 `config-port` 读不到进程 socket 时按配置端口匹配 常见于没有 `CAP_SYS_PTRACE` 的容器 root 读取降权用户进程 命令行与 TUI 同样显示监听 并写明归属未确认 sing-box 实例按实例配置的端口做同样的降级
 - 监听地址支持 IPv4 IPv6 与多个地址 例如 `0.0.0.0:20001,[::]:20001` 修改 PSK mode 端口时只改目标字段 其余监听项与未知字段原样保留 全新安装默认按本机环境选择 检测到可用的全局 IPv6 地址 不含内网 ULA 地址 时监听双栈 否则只监听 IPv4 可用 `--ip-family ipv4|ipv6|dual` 明确指定 明确要求 IPv6 而本机没有全局 IPv6 地址时会拒绝并说明原因 而不是假装已启用 已有部署与保留配置的重装不受默认值影响
 - 监听状态按 地址加端口 逐项比对配置与实际 配置了 IPv6 而实际只有 IPv4 会明确显示 IPv6 监听缺失 重启与更新后的健康检查同样要求每个监听项都在监听 IPv6 监听只代表本机已监听 公网 IPv6 能否到达取决于路由 防火墙与上游网络
+- 配置键以官方 v6.0.0 为准 当前键 `listen` `psk` `mode` `dns` `dns-ip-preference` `egress-interface` 历史兼容别名 `ipv-preference` 已弃用 `ipv6` 手工写入的官方合法键 (例如 `dns` `egress-interface`) 会被识别 保留 并校验取值 不会让实例无法管理 非法取值与未知键一律拒绝 因为官方二进制会静默回落默认值 甚至崩溃 `mode` 与 `dns-ip-preference` 在没有写入时按官方默认值展示 并标明来源
+- PSK 官方要求 12 到 255 字节 Manager 额外限定为可打印 ASCII 且不含空白 自动生成仍是 32 位字母数字 含逗号 引号 反斜杠的 PSK 可以写入服务端 但无法安全写进 Surge 单行 导出时会拒绝并说明
+- `mode` 三个取值 `default` 官方默认 加密并整形流量 `unshaped` 加密 不整形 `unsafe-raw` 不加密不整形 只应在已有安全隧道内使用 选择时有明确警告 客户端的 mode 必须与服务端一致
+- DNS 地址族偏好 `dns-ip-preference` 只决定服务器访问目标时选择 IPv4 还是 IPv6 与监听地址 客户端连接地址无关
 - 精确 release 记录在 Manager 元数据里 不从二进制自报的版本推断
 - 安装 配置修改与更新都是事务式的 失败回滚到之前的状态并恢复服务
 - PSK 通过 `--psk-stdin` 或 `--stdin` 提供 不接受命令行明文 自动生成的 PSK 在生成时显示一次 之后需要时用 `snell export secret` 显式查看
+
+### 更新时的配置兼容性
+
+绝大多数更新不涉及配置规范变化 不做任何额外检查 不改配置 不重启服务 只有当更新跨过某条已登记的兼容性规则的生效版本时 (例如从 0.9.x 或更早的版本升级到 1.0.0) 才会检查已有实例的配置 跳过中间版本直接升级同样会触发 已经越过的更新不会再触发
+
+1.0.0 之前的 Snell 校验器只检查键名 不检查取值 旧实例里可能有取值不合法的键 例如 `dns-ip-preference = ipv4-first` 官方二进制对它静默回落到 `default` 实例照常运行 新版校验与官方一致 会拒绝这样的配置 所以更新前会检测并让你从合法选项里重新选择
+
+```sh
+proxy-manager snell compat-check      # 只检测 显示异常参数 当前值 合法选项 推荐值 不改任何文件
+proxy-manager snell compat-migrate    # 交互迁移 先备份 再用新校验器验证 不重启 Snell
+```
+
+- 配置合法的实例直接通过 没有任何交互 已经迁移的不会重复迁移
+- 检测到问题时 展示实例 异常参数 当前值 技术含义和合法选项 推荐值是保持实例当前实际运行行为的值 直接回车采用 选择后自动备份原配置 验证 然后继续更新
+- 用户取消 迁移失败 或更新失败 会恢复原配置与原版本 不会留下部分更新的状态
+- 没有终端的非交互环境不会替你决定也不会等待输入 更新会安全中止 当前版本与配置保持不变 在交互终端重新运行更新命令即可
+- 只能人工处理的问题 (listen psk 无效 结构错误 重复的键) 没有可以代替你选择的合法值 更新会中止并说明
+- 更新之后仍保留修复能力 `snell info` 会提示配置里不兼容的项 `snell config set` 与导出遇到不兼容的配置时会给出 `snell compat-migrate` 入口
+- 机制是一个轻量的规则注册入口 `proxy-manager compat check|migrate --axis manager|core --from 版本 --to 版本` 供更新流程调用 Manager 与 Core 各自独立更新 现在只有 Snell 配置规范这一条规则
+
+### Snell ShadowTLS 前置层
+
+可选功能 默认不安装 不启用 未启用时没有任何额外进程 文件与内存 启用后公网入口由 ShadowTLS v3 提供 Snell 改为只监听 `127.0.0.1` 的内部端口 内部端口不暴露到公网
+
+```sh
+proxy-manager snell shadowtls status
+proxy-manager snell shadowtls enable --handshake www.example.com   # 握手服务器必须自己选择 没有默认值
+proxy-manager snell shadowtls enable --handshake www.example.com:443 --port 443 --family dual --password-stdin
+proxy-manager snell shadowtls set handshake|port|family|strict 值
+proxy-manager snell shadowtls set password --generate
+proxy-manager snell shadowtls disable                              # Snell 恢复原来的公网监听
+```
+
+- 独立 OpenRC 服务 `snell-shadowtls` 依赖 `net` 与 `snell` 由 supervise-daemon 监督 异常退出自动拉起 不是第四个 Core 也不在 Snell 的进程树里
+- 密码通过受保护的 JSON 配置文件传给 `shadow-tls config -c` 进程命令行与环境变量里没有密码 状态文件 `/etc/alpine-proxy-manager/snell-shadowtls.conf` 为 0600 JSON 为 root 与 snell 组 0640
+- 二进制是上游 ihciah/shadow-tls v0.2.25 官方 Release 的 musl 静态构建 上游没有发布校验值与签名 SHA256 是本项目自行计算并固定的值 只能证明与当时下载的文件一致 不是上游签名 也不能证明发行来源真实性 下载地址是上游 Release 本身
+- 只支持 ShadowTLS v3 严格模式默认开启 要求握手服务器支持 TLS 1.3 启用时做 TCP 可达检测 有 openssl 时再检测 TLS 1.3 `--no-check` 跳过 `--no-strict` 关闭严格模式
+- 启用期间 `snell config set listen|port|family` 被拒绝 公网入口用 `snell shadowtls set port|family` 修改 启用 禁用与修改都是事务式的 失败回滚到之前的状态
+- `--family dual` 用单个 `[::]` 监听同时接受 IPv4 与 IPv6 依赖内核 `net.ipv6.bindv6only=0` 为 1 时会拒绝
+- 空闲时多出一个进程 实测常驻内存见 CHANGELOG 未启用时没有
 
 ### Snell 网络功能
 
@@ -333,13 +383,17 @@ proxy-manager sing-box export ID secret               # 显式查看凭据
 proxy-manager sing-box export ID sing-box [--redacted] [--embed-cert] > client.json
 proxy-manager sing-box export ID url
 proxy-manager sing-box export ID qr
-proxy-manager snell export info                      # 连接信息 自动查询公网 IP 不含 PSK
+proxy-manager snell export surge                     # Surge 单行配置 含 PSK
+proxy-manager snell export url                       # snell:// 分享链接 含 PSK
+proxy-manager snell export info                      # 连接信息 已设置客户端连接地址时以它为准 否则按需查询公网 IP 不含 PSK
 proxy-manager snell export show | secret             # show 使用已设置的 Public Endpoint secret 显式查看 PSK
 ```
 
 - `sing-box` 生成可直接运行的 sing-box 客户端配置 含一个本机 `127.0.0.1:2080` 的 mixed 入站 `--redacted` 把凭据替换为 REDACTED 用于展示
-- `url` 只提供有明确依据的分享链接 AnyTLS 与 Hysteria2 遵循各自官方的 URI Scheme Shadowsocks 遵循 SIP002 与 SIP022 TUIC 与 Snell 没有稳定的通用 URI 不提供链接 TUIC 请使用 sing-box 客户端配置
+- `url` 只提供有明确依据的分享链接 AnyTLS 与 Hysteria2 遵循各自官方的 URI Scheme Shadowsocks 遵循 SIP002 与 SIP022 TUIC 没有稳定的通用 URI 不提供链接 请使用 sing-box 客户端配置 Snell 的 `snell://` 见下
 - `qr` 在终端显示分享链接的二维码 需要 `qrencode` 命令 由 Alpine 软件包 `libqrencode-tools` 提供 只有在你进入二维码功能而且命令缺失时 Manager 才会用 apk 和系统已配置的软件源自动安装它 安装成功后继续生成二维码 已安装时不重复安装 其他任何功能都不会触发安装 安装失败 例如没有 root 网络或 DNS 不可用 软件源没有该包 超时 默认 120 秒 `APM_DEP_INSTALL_TIMEOUT` 可调 会说明原因 分享链接仍可用 链接通过标准输入传给 qrencode 不出现在进程参数里 也不写日志
+- Snell 导出 `surge` 生成 Surge 手册记录的单行配置 `名称 = snell, 主机, 端口, psk=…, version=6, mode=…` 启用 ShadowTLS 时追加 `shadow-tls-password` `shadow-tls-sni` `shadow-tls-version=3` 端口是公网入口端口 只使用官方文档记录的参数
+- Snell 导出 `url` 生成 `snell://PSK@主机:端口?version=6#名称` PSK 与名称按 UTF-8 字节做百分号编码 IPv6 加方括号 Surge 手册只记录了 snell:// 导入为 Snell 且缺省 version 为 4 所以 version 总是显式写出 官方没有记录 mode 与 ShadowTLS 的链接参数 在真实 Surge 6 导入测试确认之前 mode 不是 default 或启用了 ShadowTLS 时拒绝生成链接并说明原因 请改用 `surge` 单行 而不是生成导入后会丢参数的链接 链接里 PSK 的 userinfo 位置依据 Potatso 文档 尚未在真实 Surge 中验证
 - 包含凭据的输出会在 stderr 打印警告 stdout 只有内容 不写临时文件 不写日志
 - 导出不包含 SOCKS 出口凭据 目标访问限制 TLS 私钥与其他实例的凭据 切换 SOCKS 出口与目标访问限制不改变导出的内容
 

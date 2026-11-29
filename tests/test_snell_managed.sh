@@ -17,6 +17,7 @@ MSG_OK='2026-01-01 00:00:00.000000 [server_main] <NOTIFY> snell-server v6.0.0 (A
 ZIPS=$T_TMP/zips
 DL=$T_TMP/dl
 mk_dl_shim "$DL"
+mk_snell_zip "$ZIPS" v6.0.0 "$MSG_OK"
 mk_snell_zip "$ZIPS" v6.0.0rc2 "$MSG_OK"
 mk_snell_zip "$ZIPS" v6.0.0rc3 '2026-02-01 00:00:00.000000 [server_main] <NOTIFY> snell-server v6.0.1 (Sep  1 2026)'
 mk_snell_zip "$ZIPS" v6.0.0rc9 'BADBIN 2026-01-01 00:00:00.000000 [server_main] <NOTIFY> snell-server v6.0.2 (Sep  2 2026)'
@@ -75,7 +76,7 @@ OUT=$("$PM" snell install --port 20000 2>&1)
 RC=$?
 assert_eq "install 成功" 0 "$RC"
 assert_contains "install 输出完成" "$OUT" "Snell 安装完成并已验证"
-assert_contains "install 输出 release" "$OUT" "release：v6.0.0rc2 (二进制自报 v6.0.0)"
+assert_contains "install 输出 release" "$OUT" "release：v6.0.0 (二进制自报 v6.0.0)"
 assert_eq "二进制是 ELF" elf "$(core_file_kind "$A/usr/local/bin/snell-server")"
 assert_eq "二进制权限" 755 "$(stat -c %a "$A/usr/local/bin/snell-server")"
 assert_eq "配置目录权限" 750 "$(stat -c %a "$A/etc/snell")"
@@ -102,7 +103,7 @@ assert_ok "元数据存在" test -f "$M"
 assert_eq "元数据权限" 600 "$(stat -c %a "$M")"
 assert_eq "元数据 managed" true "$(kv_get "$M" managed)"
 assert_eq "元数据 core" snell "$(kv_get "$M" core)"
-assert_eq "元数据 exact_release" v6.0.0rc2 "$(kv_get "$M" exact_release)"
+assert_eq "元数据 exact_release" v6.0.0 "$(kv_get "$M" exact_release)"
 assert_eq "元数据 reported_version" v6.0.0 "$(kv_get "$M" reported_version)"
 assert_eq "元数据 binary_path" /usr/local/bin/snell-server "$(kv_get "$M" binary_path)"
 assert_eq "元数据 config_path" /etc/snell/snell-server.conf "$(kv_get "$M" config_path)"
@@ -117,12 +118,12 @@ assert_eq "PSK 在输出中只出现一次" 1 "$(printf '%s\n' "$OUT" | grep -c 
 assert_not_contains "元数据不含 PSK" "$(cat "$M")" "$PSK"
 assert_eq "除配置文件外没有任何文件含 PSK" "$A$conf" "$(grep -rl "$PSK" "$A" 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "临时目录已清理" 0 "$(ls -A "$A/var/tmp" | wc -l | tr -d ' ')"
-assert_contains "下载地址使用官方格式" "$(cat "$K/dl.log")" "https://dl.nssurge.com/snell/snell-server-v6.0.0rc2-linux-amd64.zip"
+assert_contains "下载地址使用官方格式" "$(cat "$K/dl.log")" "https://dl.nssurge.com/snell/snell-server-v6.0.0-linux-amd64.zip"
 core_discover snell
 assert_eq "发现: managed" yes "$CF_MANAGED"
 assert_eq "发现: deployment" managed "$CF_DEPLOYMENT"
 assert_eq "发现: 状态" running "$CF_STATE"
-assert_eq "发现: 精确发布来自元数据" v6.0.0rc2 "$CF_VERSION_EXACT"
+assert_eq "发现: 精确发布来自元数据" v6.0.0 "$CF_VERSION_EXACT"
 assert_eq "发现: 自报版本" v6.0.0 "$CF_VERSION_REPORTED"
 assert_eq "发现: 版本来源" manager-metadata "$CF_VERSION_SOURCE"
 assert_eq "发现: 服务进程" 23755 "$CF_PID"
@@ -463,7 +464,7 @@ assert_eq "set listen 保留 PSK" "$PSK" "$(psk_of)"
 core_discover snell
 assert_eq "旧端口消失新端口监听" "tcp 0.0.0.0:20020 50000" "$CF_LISTEN"
 assert_eq "set listen 触发 restart" 1 "$(count_calls restart)"
-assert_eq "元数据没有被改乱" v6.0.0rc2 "$(kv_get "$A/var/lib/alpine-proxy-manager/cores/snell.meta" exact_release)"
+assert_eq "元数据没有被改乱" v6.0.0 "$(kv_get "$A/var/lib/alpine-proxy-manager/cores/snell.meta" exact_release)"
 assert_eq "配置权限保持" 640 "$(stat -c %a "$A$conf")"
 BK=$(ls "$A/var/lib/alpine-proxy-manager/backups"/snell-server.conf.bak.* 2>/dev/null | head -n 1)
 assert_ok "修改前备份了旧配置" test -f "$BK"
@@ -549,8 +550,8 @@ assert_eq "同版本 update 成功" 0 $?
 assert_contains "同版本 update 提示" "$OUT" "已经是目标版本"
 assert_eq "同版本 update 没有停服务" 000 "$(count_calls stop)$(count_calls restart)$(count_calls start)"
 assert_fail "同版本 update 没有下载" test -s "$K/dl.log.after"
-OUT=$("$PM" snell update v6.0.0-rc2 2>&1)
-assert_contains "连字符写法同样识别为已是目标版本" "$OUT" "已经是目标版本"
+OUT=$("$PM" snell update v6.0.0 2>&1)
+assert_contains "显式标签同样识别为已是目标版本" "$OUT" "已经是目标版本"
 : > "$K/calls"
 OUT=$("$PM" snell update --force 2>&1)
 assert_eq "--force 成功" 0 $?
@@ -573,7 +574,7 @@ assert_eq "更新后配置未动" 0 "$(grep -c 'listen = 0.0.0.0:20000' "$A$conf
 OLDBIN=$(cksum < "$A/usr/local/bin/snell-server")
 OLDMETA=$(cat "$A/var/lib/alpine-proxy-manager/cores/snell.meta")
 : > "$K/calls"
-APM_TEST_DL_FAIL=1 "$PM" snell update v6.0.0rc2 >/dev/null 2>&1
+APM_TEST_DL_FAIL=1 "$PM" snell update v6.0.0 >/dev/null 2>&1
 assert_eq "update 下载失败返回 1" 1 $?
 unset APM_TEST_DL_FAIL
 assert_eq "update 下载失败没有停服务" 0 "$(count_calls stop)"
@@ -589,7 +590,7 @@ assert_eq "update 失败后二进制不变" "$OLDBIN" "$(cksum < "$A/usr/local/b
 assert_eq "update 失败后元数据不变" "$OLDMETA" "$(cat "$A/var/lib/alpine-proxy-manager/cores/snell.meta")"
 assert_ok "update 失败后仍运行" running
 touch "$K/fail_stop"
-OUT=$("$PM" snell update v6.0.0rc2 2>&1)
+OUT=$("$PM" snell update v6.0.0 2>&1)
 assert_eq "update stop 失败返回 1" 1 $?
 assert_contains "update stop 失败提示" "$OUT" "停止 Snell 失败"
 rm -f "$K/fail_stop"
@@ -607,12 +608,12 @@ assert_fail "update 回滚后没有 .old 遗留" test -e "$A/usr/local/bin/snell
 # 之前没在运行: 更新但不启动
 "$PM" snell stop >/dev/null 2>&1
 : > "$K/calls"
-OUT=$("$PM" snell update v6.0.0rc2 2>&1)
+OUT=$("$PM" snell update v6.0.0 2>&1)
 assert_eq "停止状态下 update 成功" 0 $?
 assert_eq "停止状态下 update 不启动服务" 0 "$(count_calls start)"
 core_discover snell
 assert_eq "停止状态下 update 后状态" stopped "$CF_STATE"
-assert_eq "停止状态下 update 后精确发布" v6.0.0rc2 "$CF_VERSION_EXACT"
+assert_eq "停止状态下 update 后精确发布" v6.0.0 "$CF_VERSION_EXACT"
 "$PM" snell update v6.0.0rc9 >/dev/null 2>&1
 assert_eq "停止状态下新版二进制验证失败也不启动" 0 "$(count_calls start)"
 "$PM" snell update bogus >/dev/null 2>&1

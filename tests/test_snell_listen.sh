@@ -53,7 +53,7 @@ st=$("$PM" snell status 2>&1)
 assert_contains "详情: IPv6 一行说明两者都已监听" "$st" "所有 IPv6 地址 (IPv4 与 IPv6 都已监听)"
 assert_contains "详情: IPv4 一行" "$st" "20001 TCP  所有 IPv4 地址"
 info=$("$PM" snell export info 2>&1)
-assert_contains "连接信息: 双栈端口只写一次" "$info" "监听端口：20001"
+assert_contains "连接信息: 双栈端口只写一次" "$info" "端口：20001"
 assert_not_contains "连接信息: 不重复端口" "$info" "20001, 20001"
 assert_eq "Snell 页与详情都没有 stderr" "" "$( { printf '1\n0\n0\n' | ( tui_run ) >/dev/null; "$PM" snell status >/dev/null; } 2>&1)"
 

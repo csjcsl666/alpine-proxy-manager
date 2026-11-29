@@ -270,6 +270,8 @@ _sb_tuic_cc_valid() {
     return 1
 }
 
+# sing-box 的 psk 规则 (沿用 1.0.0 之前 Snell 与 sing-box 共用的校验 Snell 自己的 PSK 规则在 1.0.0 改为官方 12 到 255 字节 与这里无关)
+_sb_valid_psk() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; }
 # 凭据规格: psk 为 16 到 128 位字母数字或 _ -, b64:N 为 base64 编码的 N 字节密钥
 # 只有 Shadowsocks 的 2022 方法使用 b64, 规格取决于协议与 method, 不同 method 的密钥格式不通用
 _sb_secret_kind() { # TYPE METHOD
@@ -296,7 +298,7 @@ _sb_valid_b64key() { # VALUE BYTES
 
 _sb_valid_secret() { # KIND VALUE
     case $1 in
-        psk) _snell_valid_psk "$2" ;;
+        psk) _sb_valid_psk "$2" ;;
         b64:*) _sb_valid_b64key "$2" "${1#b64:}" ;;
         *) return 1 ;;
     esac
@@ -349,11 +351,11 @@ sb_instance_validate() {
     fi
     case $_t in
         anytls|hysteria2)
-            _snell_valid_psk "$(kv_get "$_f" credential.password)" || { apm_err "$_f: credential.password 无效 ($(_sb_secret_hint psk))"; _rc=1; }
+            _sb_valid_psk "$(kv_get "$_f" credential.password)" || { apm_err "$_f: credential.password 无效 ($(_sb_secret_hint psk))"; _rc=1; }
             ;;
         tuic)
             _sb_valid_uuid "$(kv_get "$_f" credential.uuid)" || { apm_err "$_f: credential.uuid 不是有效的 UUID"; _rc=1; }
-            _snell_valid_psk "$(kv_get "$_f" credential.password)" || { apm_err "$_f: credential.password 无效 ($(_sb_secret_hint psk))"; _rc=1; }
+            _sb_valid_psk "$(kv_get "$_f" credential.password)" || { apm_err "$_f: credential.password 无效 ($(_sb_secret_hint psk))"; _rc=1; }
             _v=$(kv_get "$_f" transport.congestion_control)
             if [ -n "$_v" ]; then
                 _sb_tuic_cc_valid "$_v" || { apm_err "$_f: transport.congestion_control 不在允许的取值内 ($SB_TUIC_CC)"; _rc=1; }

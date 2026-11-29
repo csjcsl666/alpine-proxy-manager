@@ -179,6 +179,64 @@ _mgr_update_fail() { # 原因
 }
 
 # 更新 Manager 本身
+# 迁移前的配置恢复 (报告文件里每对 APM-COMPAT-BACKUP 与 APM-COMPAT-CONF)
+_mgr_compat_restore() { # REPORT
+    local _line _bak _conf
+    [ -f "$1" ] || return 0
+    _bak=
+    while IFS= read -r _line; do
+        case $_line in
+            APM-COMPAT-BACKUP=*) _bak=${_line#APM-COMPAT-BACKUP=} ;;
+            APM-COMPAT-CONF=*)
+                _conf=${_line#APM-COMPAT-CONF=}
+                if [ -n "$_bak" ] && [ -f "$_bak" ] && [ -n "$_conf" ]; then
+                    cp -p -- "$_bak" "$_conf.compat-restore.$$" && mv -f -- "$_conf.compat-restore.$$" "$_conf" \
+                        && printf '已恢复迁移前的配置：%s\n' "$_conf"
+                fi
+                _bak=
+                ;;
+        esac
+    done < "$1"
+}
+
+# 更新前的兼容性检查 返回 0 继续 非 0 中止 (已打印原因 没有改动任何东西)
+_mgr_compat_pre() { # TMP ASSET MEMBER FROM TO
+    local _cb _out _rc
+    tar -xzf "$1/$2" -C "$1" 2>/dev/null || return 0
+    _cb=$1/$3/bin/proxy-manager
+    [ -x "$_cb" ] || return 0
+    "$_cb" compat applicable --axis manager --from "$4" --to "$5" 2>/dev/null | grep -q . || return 0
+    _out=$("$_cb" compat check --axis manager --from "$4" --to "$5" 2>&1)
+    _rc=$?
+    case $_rc in
+        0) return 0 ;;
+        10) ;;
+        11)
+            printf '%s\n' "$_out"
+            _mgr_update_fail "已有实例的配置含有只能人工处理的问题 请按上面的说明修改后重新更新"
+            return 1
+            ;;
+        *)
+            printf '%s\n' "$_out"
+            _mgr_update_fail "配置兼容性检查失败 (退出码 $_rc)"
+            return 1
+            ;;
+    esac
+    printf '%s\n' "$_out"
+    if ! { [ -t 0 ] && [ -t 1 ]; }; then
+        _mgr_update_fail "已有实例的配置与新版不兼容 需要你在交互终端重新选择合法值 非交互环境不会替你决定也不会等待输入 当前版本与配置保持不变"
+        return 1
+    fi
+    : > "$1/compat.report"
+    APM_COMPAT_REPORT=$1/compat.report "$_cb" compat migrate --axis manager --from "$4" --to "$5"
+    _rc=$?
+    case $_rc in
+        0) printf '配置迁移完成 继续更新\n'; return 0 ;;
+        3) _mgr_update_fail "已取消 当前版本与配置保持不变"; return 1 ;;
+        *) _mgr_compat_restore "$1/compat.report"; _mgr_update_fail "配置迁移没有完成 更新已中止 配置已恢复"; return 1 ;;
+    esac
+}
+
 manager_update() {
     local _cur _cmp _base _asset _sum _got _tmp _vmember _out _rc _link _nv _nb _sp0 _bp0
     [ $# -eq 0 ] || { apm_err "update 不需要参数"; return 2; }
@@ -226,6 +284,9 @@ manager_update() {
     # install.sh 取自已校验的归档本身
     tar -xzf "$_tmp/$_asset" -O "$_vmember/install.sh" > "$_tmp/install.sh" 2>/dev/null || { _mgr_update_fail "归档里没有 install.sh"; return 1; }
     sh -n "$_tmp/install.sh" 2>/dev/null || { _mgr_update_fail "归档里的 install.sh 语法检查失败"; return 1; }
+    # 新版接管已有实例之前的配置兼容性检查 (只有存在适用规则时才做 规则见 lib/compat.sh)
+    # 用归档里新版自己的代码与校验器 在这里的交互终端里完成迁移 (安装器的输出被捕获 无法交互) 迁移前备份 之后任何失败都恢复
+    _mgr_compat_pre "$_tmp" "$_asset" "$_vmember" "$_cur" "$_nv" || return 1
     _sp0=$(_mgr_core_before snell)
     _bp0=$(_mgr_core_before singbox)
     # 复用现有安装器: 与 README 的固定版本命令等价, 由它负责原子切换 自检 与失败回滚
@@ -238,6 +299,7 @@ manager_update() {
     _nv=$("$_link" --version 2>/dev/null | sed -n 's/^Alpine Proxy Manager //p' | head -n 1)
     _nb=$("$_link" --version 2>/dev/null | sed -n 's/^Build: //p' | head -n 1)
     if [ "$_rc" -ne 0 ] || [ "$_nv" != "$MGR_VER" ] || ! printf '%s' "$_nb" | grep -Eq '^[0-9a-f]{7}'; then
+        _mgr_compat_restore "$_tmp/compat.report"
         printf 'Manager 更新失败。\n\n'
         printf '安装器输出：\n%s\n' "$(printf '%s\n' "$_out" | tail -n 8 | sed 's/^/  /')"
         printf '\n当前 Manager 版本：%s (安装器会在失败时回滚到原版本)\n' "${_nv:-未知}"

@@ -286,6 +286,13 @@ case $svc in
         statef=$K/state-anytls-socks-gateway
         pidf=$R/run/anytls-socks-gateway.pid
         ;;
+    snell-shadowtls)
+        conf=$R/etc/snell/shadow-tls.json
+        bin=$R/usr/local/lib/alpine-proxy-manager/ext/shadow-tls
+        sup=24754; wrk=24755
+        statef=$K/state-snell-shadowtls
+        pidf=$R/run/snell-shadowtls.pid
+        ;;
     *) echo "$*" >> "$K/violations"; exit 99 ;;
 esac
 # 旋钮: snell 沿用无后缀的旧名字, 两个服务都认 名字-服务名
@@ -305,6 +312,13 @@ ports_of() { # 输出 "协议 端口" 每行一个
               print "tcp", port, h }' ;;
         anytls-socks-gateway)
             sed -n 's/.*"listen": *"[^":]*:\([0-9][0-9]*\)".*/tcp \1 00000000/p' "$1" ;;
+        snell-shadowtls) sed -n 's/.*"listen":"\([^"]*\)".*/\1/p' "$1" | awk '
+            { n = split($0, x, ":"); port = x[n]; if (port !~ /^[0-9]+$/) next
+              addr = substr($0, 1, length($0) - length(port) - 1)
+              if (addr ~ /:/) h = "6:00000000000000000000000000000000"
+              else if (split(addr, o, ".") == 4) h = sprintf("%02X%02X%02X%02X", o[4], o[3], o[2], o[1])
+              else h = "00000000"
+              print "tcp", port, h }' ;;
         sing-box)
             # 输出 协议 端口 地址十六进制, 具体 IPv4 地址按 /proc/net 的小端写法, 通配地址为 00000000
             awk '
@@ -333,10 +347,11 @@ rebuild_net() {
     : > "$K/udp.rows"
     : > "$K/tcp6.rows"
     : > "$K/udp6.rows"
-    for s in snell sing-box anytls-socks-gateway; do
+    for s in snell sing-box anytls-socks-gateway snell-shadowtls; do
         case $s in
             anytls-socks-gateway) sf=$K/state-anytls-socks-gateway; c=$R/etc/anytls-socks-gateway/config.json; base=70000; w=43755; ng=no_listen-anytls-socks-gateway ;;
             snell) sf=$K/state; c=$R/etc/snell/snell-server.conf; base=50000; w=23755; ng=no_listen ;;
+            snell-shadowtls) sf=$K/state-snell-shadowtls; c=$R/etc/snell/shadow-tls.json; base=80000; w=24755; ng=no_listen-snell-shadowtls ;;
             sing-box) sf=$K/state-sing-box; c=$R/etc/sing-box/config.json; base=60000; w=33002; ng=no_listen-sing-box ;;
         esac
         [ "$(cat "$sf" 2>/dev/null)" = started ] || continue
@@ -401,7 +416,7 @@ stop_proc() {
     rm -rf "$R/proc/$sup" "$R/proc/$wrk" "$pidf"
     rebuild_net
     # 没有任何服务在运行时不留 tcp 与 udp 表, 与未启动前一致
-    [ "$(cat "$K/state" 2>/dev/null)" = started ] || [ "$(cat "$K/state-sing-box" 2>/dev/null)" = started ] || [ "$(cat "$K/state-anytls-socks-gateway" 2>/dev/null)" = started ] || rm -f "$R/proc/net/tcp" "$R/proc/net/udp"
+    [ "$(cat "$K/state" 2>/dev/null)" = started ] || [ "$(cat "$K/state-sing-box" 2>/dev/null)" = started ] || [ "$(cat "$K/state-anytls-socks-gateway" 2>/dev/null)" = started ] || [ "$(cat "$K/state-snell-shadowtls" 2>/dev/null)" = started ] || rm -f "$R/proc/net/tcp" "$R/proc/net/udp"
 }
 start_proc() {
     mkdir -p "$R/run" "$R/proc/$sup" "$R/proc/$wrk/fd" "$R/proc/net"
@@ -413,6 +428,7 @@ start_proc() {
         snell) printf 'ld-linux-x86-64.so.2\0--argv0\0/usr/local/bin/snell-server\0--\0/usr/local/bin/snell-server\0-c\0/etc/snell/snell-server.conf\0' > "$R/proc/$wrk/cmdline" ;;
         sing-box) printf '/usr/local/bin/sing-box\0run\0--disable-color\0-D\0/var/lib/sing-box\0-c\0/etc/sing-box/config.json\0' > "$R/proc/$wrk/cmdline" ;;
         anytls-socks-gateway) printf '/usr/local/bin/anytls-socks-gateway\0-config\0/etc/anytls-socks-gateway/config.json\0' > "$R/proc/$wrk/cmdline" ;;
+        snell-shadowtls) printf '/usr/local/lib/alpine-proxy-manager/ext/shadow-tls\0config\0-c\0/etc/snell/shadow-tls.json\0' > "$R/proc/$wrk/cmdline" ;;
     esac
     rebuild_net
 }
@@ -449,12 +465,14 @@ case $act in
         knob fail_stop && exit 1
         echo stopped > "$statef"
         stop_proc
+        if [ "$svc" = snell ] && [ "$(cat "$K/state-snell-shadowtls" 2>/dev/null)" = started ]; then echo stopped > "$K/state-snell-shadowtls"; rm -rf "$R/proc/24754" "$R/proc/24755" "$R/run/snell-shadowtls.pid"; rebuild_net; fi
         exit 0
         ;;
     restart)
         knob fail_restart && exit 1
         echo stopped > "$statef"
         stop_proc
+        if [ "$svc" = snell ] && [ "$(cat "$K/state-snell-shadowtls" 2>/dev/null)" = started ]; then echo stopped > "$K/state-snell-shadowtls"; rm -rf "$R/proc/24754" "$R/proc/24755" "$R/run/snell-shadowtls.pid"; rebuild_net; fi
         do_start
         exit $?
         ;;

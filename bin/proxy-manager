@@ -14,7 +14,7 @@ if [ "${1:-}" = sing-box ] && [ "${2:-}" = health ] && [ "${3:-}" = run ]; then
     exec sh "$APM_HOME/lib/sbhealth-daemon.sh"
 fi
 
-for _m in common environment state core model policy txn report client snell snellnet anytlsgw singbox sbhealth manager lowmem tui; do
+for _m in common environment state core model policy txn report client snell snellnet snellstls compat anytlsgw singbox sbhealth manager lowmem tui; do
     # shellcheck source=/dev/null
     . "$APM_HOME/lib/$_m.sh" || { echo "加载 lib/$_m.sh 失败" >&2; exit 1; }
 done
@@ -29,12 +29,16 @@ usage() {
   doctor        只读环境检查
   core list     列出 Core 及状态 (只读发现)
   snell status | info | log [N]       Snell 状态 事实 日志 (只读)
-  snell install [--release 标签] [--port 端口 | --listen 列表 | --ip-family ipv4|ipv6|dual] [--psk-stdin]
+  snell install [--release 标签] [--port 端口 | --listen 列表 | --ip-family ipv4|ipv6|dual] [--mode default|unshaped|unsafe-raw] [--dns-ip-preference 取值] [--name 名称] [--public-host 主机 --public-port 端口] [--psk-stdin]
   snell start | stop | restart         仅限 Manager 安装的 Snell
   snell config [show]                  显示配置 (PSK 脱敏)
-  snell config set listen|port|family|mode 值  修改配置 失败自动恢复 port 与 family 保留其余监听项
+  snell config set listen|port|family|mode|dns-ip-preference|dns|name 值  修改配置 失败自动恢复 port 与 family 保留其余监听项 dns 可用 snell config set --unset dns 移除
   snell config set psk --stdin | --generate
+  compat check|migrate --axis manager|core --from 版本 --to 版本 [--core snell]   更新前的配置兼容性检查与迁移 只有存在适用规则时才做
+  snell compat-check                   只检测 Snell 配置与当前规范是否兼容 显示异常参数 合法选项与推荐值 更新时会自动检测
+  snell compat-migrate                 交互迁移不兼容的 Snell 配置 先备份 用新校验器验证 不重启
   snell update [标签] [--force]        更新二进制 失败自动回滚
+  snell shadowtls [status | enable --handshake 主机[:端口] [--port 端口] [--family ipv4|dual] [--password-stdin] [--no-strict] [--no-check] | disable | set port|family|handshake|strict 值 | set password --stdin|--generate]   ShadowTLS v3 可选前置层 默认不启用
   snell uninstall [--purge]            卸载 默认保留配置与日志
   snell egress [show | set --server 地址 --port 端口 (--no-auth | --username 名 --password-stdin) [--dns-server IP]
                 | enable [--yes] | disable]     SOCKS5 出口 Snell 的 TCP UDP DNS 全部经指定上游 上游故障时失败 不直连
@@ -71,6 +75,7 @@ usage() {
   sing-box endpoint ID [show] | set 主机 端口 | clear | sni set 名称 | sni clear   客户端连接地址与 TLS 服务名 (只用于导出, 不配置 NAT, 不改证书, 不重启)
   sing-box export ID show [--secret] | secret | sing-box [--redacted] [--embed-cert] | url | qr   客户端导出 (show --secret 连接信息加完整凭据 secret url qr 包含凭据)
   snell endpoint [show] | set 主机 端口 | clear   Snell 客户端连接地址
+  snell export surge | url             Surge 单行配置与 snell:// 分享链接 (含凭据)
   snell export info [--secret] | show [--secret] | secret   Snell 客户端信息 info 按需查询公网 IP 不需要先设置客户端连接地址 show 使用已设置的客户端连接地址 secret 显示 PSK --secret 在连接信息里直接给出 PSK
   lowmem status | detail | log [N]   网络与进程保护 (低内存环境, 针对 Snell, 默认关闭) 实时检测结果与各项是否生效 取证记录
   lowmem enable [--assume-own-netns] [--snell-sacrifice]   自动检测内存上限 TCP 缓冲 sshd 与 cgroup 只调整需要调整的项目 --assume-own-netns 声明独占网络命名空间 --snell-sacrifice 高级选项 OOM 时先终止 Snell
@@ -100,6 +105,7 @@ case ${1:-help} in
         esac
         ;;
     snell) shift; snell_cli "$@"; exit $? ;;
+    compat) shift; compat_cli "$@"; exit $? ;;
     anytls-gateway) shift; agw_cli "$@"; exit $? ;;
     manager) shift; manager_cli "$@"; exit $? ;;
     lowmem) shift; lowmem_cli "$@"; exit $? ;;

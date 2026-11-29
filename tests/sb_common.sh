@@ -5,6 +5,7 @@
 ZIPS=$T_TMP/zips
 DL=$T_TMP/dl
 mk_dl_shim "$DL"
+mk_snell_zip "$ZIPS" v6.0.0 '2026-01-01 00:00:00.000000 [server_main] <NOTIFY> snell-server v6.0.0 (Aug  7 2026)'
 mk_snell_zip "$ZIPS" v6.0.0rc2 '2026-01-01 00:00:00.000000 [server_main] <NOTIFY> snell-server v6.0.0 (Aug  7 2026)'
 mk_sb_release "$ZIPS" 1.13.14; SHA_D=$SB_LAST_SHA
 mk_sb_release "$ZIPS" 1.14.2; SHA_N=$SB_LAST_SHA

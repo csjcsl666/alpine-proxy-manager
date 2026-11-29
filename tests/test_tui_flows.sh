@@ -82,7 +82,7 @@ flow "获取分享 URL" "2 1 5 3" "anytls://" 4
 flow "查看实例与实际出口" "2" "AnyTLS-01  AnyTLS  监听端口 20443" 1
 flow "排查: 诊断详情" "2 9" "服务：sing-box (OpenRC" 2
 flow "排查: 查看日志" "2 7" "flow-log-line" 2
-flow "Snell 配置与 PSK" "1 7" "PSK：TuiSnellPskNotSecret0123456789ab" 2
+flow "Snell 配置与 PSK" "1 8" "PSK：TuiSnellPskNotSecret0123456789ab" 2
 flow "Snell 详情" "1 1" "配置内容：监听地址" 2
 flow "故障切换状态" "2 4 4" "自动故障切换" 3
 flow "状态总览" "4 1" "SOCKS5 出口：" 2
