@@ -1,0 +1,13 @@
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6#T01-base-v6
+snell://TestPskAbcdef0123456789xyz@example.com:8443#T02-no-version
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6&mode=default#T03-mode-default
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6&mode=unshaped#T04-mode-unshaped
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6&mode=unsafe-raw#T05-mode-raw
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6&shadow-tls-password=TestStlsPw0123456789abcd&shadow-tls-sni=cloud.example.net&shadow-tls-version=3#T06-stls-A
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6&shadow-tls=eyJ2ZXJzaW9uIjoiMyIsInBhc3N3b3JkIjoiVGVzdFN0bHNQdzAxMjM0NTY3ODlhYmNkIiwiaG9zdCI6ImNsb3VkLmV4YW1wbGUubmV0IiwicG9ydCI6IjQ0MyIsImFkZHJlc3MiOiJleGFtcGxlLmNvbSJ9#T07-stls-B
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6&mode=unshaped&shadow-tls-password=TestStlsPw0123456789abcd&shadow-tls-sni=cloud.example.net&shadow-tls-version=3#T08-mode-stls
+snell://TestPskAbcdef0123456789xyz@[2001:db8::10]:8443?version=6#T09-ipv6
+snell://a%20b%2Fc%2Bd%3De%25f%23g%3Fh%40i%3Aj@example.com:8443?version=6#T10-psk-special
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6#%E6%B5%8B%E8%AF%95%E8%8A%82%E7%82%B9
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6#测试节点
+snell://TestPskAbcdef0123456789xyz@example.com:8443?version=6&reuse=true#T13-reuse
