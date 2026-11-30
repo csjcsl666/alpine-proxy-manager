@@ -537,6 +537,43 @@ _lm_tcp_read() { _lm_norm "$(cat "$(_lm_tcp_path "$1")" 2>/dev/null)"; }
 # ---- OpenRC 服务 ----
 
 _lm_write_init() {
+    if [ "$(_lm_cget mode)" = light ]; then _lm_write_init_light; return $?; fi
+    _lm_write_init_daemon
+}
+
+# 轻量模式: 没有 command 与 supervise-daemon 开机执行一次 TCP 缓冲与 sshd 分数 之后不留任何进程
+_lm_write_init_light() {
+    local _t
+    _t=$(env_path "$LM_INIT")
+    mkdir -p -- "$(dirname "$_t")" || return 1
+    cat > "$_t" <<'EOF'
+#!/sbin/openrc-run
+# apm-managed: apm-lowmem
+# 由 Alpine Proxy Manager 生成 请使用 proxy-manager resource 或 lowmem 管理 手工修改可能被覆盖
+
+name="apm-lowmem"
+description="Low-memory protection, one-shot at boot, no resident process (managed by Alpine Proxy Manager)"
+
+depend() {
+    need localmount
+    after sshd
+    before snell sing-box anytls-socks-gateway apm-sbhealth
+}
+
+start() {
+    ebegin "Applying low-memory protection"
+    /usr/local/bin/proxy-manager lowmem boot || ewarn "low-memory protection was not fully applied"
+    eend 0
+}
+
+stop() {
+    return 0
+}
+EOF
+    chmod 755 -- "$_t"
+}
+
+_lm_write_init_daemon() {
     local _t
     _t=$(env_path "$LM_INIT")
     mkdir -p -- "$(dirname "$_t")" || return 1
@@ -577,28 +614,50 @@ _lm_init_ours() { [ -f "$(env_path "$LM_INIT")" ] && grep -q '^# apm-managed: ap
 # ---- 启用 ----
 
 lowmem_enable() {
-    local _tcp _ssh _for _was _kept _sac
+    local _tcp _ssh _for _was _kept _sac _plan
+    LM_LIGHT=no
     LM_ASSUME_NS=no
     _sac=no
+    _plan=no
     while [ $# -gt 0 ]; do
         case $1 in
+            --plan) _plan=yes ;;
+            --light) LM_LIGHT=yes ;;
             --assume-own-netns) LM_ASSUME_NS=yes ;;
             --snell-sacrifice) _sac=yes ;;
             *) apm_err "未知参数: $1"; return 2 ;;
         esac
         shift
     done
+    if [ "$LM_LIGHT" = yes ] && [ "$_sac" = yes ]; then
+        apm_err "--light 不启动常驻进程 与需要常驻进程持续设置的 --snell-sacrifice 不能同时使用"
+        return 2
+    fi
     _lm_begin || return $?
     lm_probe
     lm_plan_tcp
     lm_plan_ssh
     lm_plan_forensics
     lm_plan_sac
+    # 轻量模式不启动常驻进程: 不做内存取证 (历史 OOM 计数直接来自 cgroup memory.events) 服务只在开机时执行一次
+    if [ "$LM_LIGHT" = yes ]; then
+        LM_P_FOR=off
+        LM_P_FOR_NOTE="轻量模式不启动常驻取证进程 历史 OOM 计数可从 memory.events 读取"
+    fi
     _was=false
     lm_enabled && _was=true
     # 已经启用过可选的 Snell 优先牺牲时沿用，不因再次一键启用而悄悄关掉
     [ "$_was" != true ] || [ "$(_lm_cget snell_sac)" != on ] || _sac=yes
     # 已经启用过且 tcp 在用: 沿用保存的目标，不依据已被调整后的值重新计算
+    # 已经以另一种模式启用时不切换: 常驻进程与一次性服务的启停方式不同 先 disable 再启用 避免留下旧模式的进程
+    if [ "$_was" = true ] && [ "$_plan" = no ]; then
+        _kept=$(_lm_cget mode)
+        _kept=${_kept:-daemon}
+        if [ "$_kept" != "$(if [ "$LM_LIGHT" = yes ]; then printf light; else printf daemon; fi)" ]; then
+            apm_err "低内存保护已经以 $_kept 模式启用 请先 lowmem disable 再用新模式启用 没有修改任何设置"
+            return 1
+        fi
+    fi
     _kept=no
     if [ "$_was" = true ] && [ "$(_lm_cget tcp)" = on ]; then
         _kept=yes
@@ -623,6 +682,26 @@ lowmem_enable() {
     case $LM_P_SAC in plan|fine) ;; *) _sac=no ;; esac
     if [ "$_tcp$_ssh$_for$_sac" = offoffoffno ]; then
         printf '\n没有需要启用的项目，没有修改任何设置\n'
+        return 0
+    fi
+    # 只预览: 列出具体变更后返回 不写任何设置 不保存原值 不安装服务 (资源管理在征求管理员确认之前使用)
+    if [ "$_plan" = yes ]; then
+        printf '\n将要修改的具体内容（预览 尚未修改任何设置）：\n'
+        if [ "$_tcp" = on ]; then
+            [ -z "$LM_P_RMEM_T" ] || printf '  /proc/sys/net/ipv4/tcp_rmem：%s -> %s\n' "$LM_RMEM" "$LM_P_RMEM_T"
+            [ -z "$LM_P_WMEM_T" ] || printf '  /proc/sys/net/ipv4/tcp_wmem：%s -> %s\n' "$LM_WMEM" "$LM_P_WMEM_T"
+        else
+            printf '  TCP 缓冲：不修改\n'
+        fi
+        if [ "$_ssh" = on ]; then printf '  sshd 进程的 oom_score_adj：降到 %s（只降低 sshd 相关进程 原值保存 可恢复）\n' "$LM_SSH_ADJ"; else printf '  sshd 的 oom_score_adj：不修改\n'; fi
+        if [ "$LM_LIGHT" = yes ]; then
+            printf '  OpenRC 服务 apm-lowmem：一次性服务 加入 default 运行级别 开机时应用上面的设置后立即退出 没有常驻进程 没有后台轮询 不做内存取证\n'
+        elif [ "$_for" = on ]; then
+            printf '  OpenRC 服务 apm-lowmem：常驻服务 加入 default 运行级别 在 OOM 时记录内存组成 并持续维护 sshd 的分数（旧版模式 实测 64 MiB 下常驻约 1.3 MB 稳态 CPU 为 0 不 fork）\n'
+        else
+            printf '  内存取证服务：不安装\n'
+        fi
+        printf '  不修改：Core 配置 拥塞控制 路由 防火墙 sysctl 配置文件\n'
         return 0
     fi
     # 原值只在第一次启用时保存，重复启用不覆盖
@@ -714,6 +793,7 @@ _lm_write_conf() { # tcp ssh forensics
     {
         printf 'schema=%s\n' "$LM_SCHEMA"
         printf 'enabled=true\n'
+        if [ "${LM_LIGHT:-no}" = yes ]; then printf 'mode=light\n'; else printf 'mode=daemon\n'; fi
         printf 'apm_version=%s\n' "$(apm_version)"
         printf 'enabled_at=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)"
         printf 'tcp=%s\nnetns_assumed=%s\n' "$1" "${LM_ASSUME_NS:-no}"
@@ -750,6 +830,12 @@ lowmem_boot() {
         _lm_tcp_write "$_k" "$_t" || { apm_warn "无法写入 tcp_$_k"; continue; }
         apm_say "tcp_$_k: $_a -> $_t"
     done
+    # 轻量模式没有常驻进程 sshd 分数在开机时设置一次 (之后由 sshd 派生的子进程继承)
+    if [ "$(_lm_cget mode)" = light ] && [ "$(_lm_cget ssh)" = on ]; then
+        LM_SSH_ADJ=$(_lm_cget ssh_adj)
+        LM_SSH_ADJ=${LM_SSH_ADJ:--500}
+        _lm_ssh_apply_now
+    fi
     return 0
 }
 
@@ -933,13 +1019,19 @@ lowmem_status() {
 $(_lm_ssh_procs)
 EOF
         if [ "$_n" -eq 0 ]; then
-            if _lm_daemon_running; then _ok=$((_ok + 1)); printf '  SSH 保护：已启用，当前没有 sshd 进程，出现后由常驻进程设置\n'
+            if [ "$(_lm_cget mode)" = light ]; then
+                _ok=$((_ok + 1)); printf '  SSH 保护：已启用（轻量模式，没有常驻进程；当前没有 sshd 进程，开机时设置一次）\n'
+            elif _lm_daemon_running; then _ok=$((_ok + 1)); printf '  SSH 保护：已启用，当前没有 sshd 进程，出现后由常驻进程设置\n'
             else printf '  SSH 保护：未生效（常驻进程没有运行）\n'; fi
         elif [ "$_okn" -eq "$_n" ]; then
             _ok=$((_ok + 1))
             printf '  SSH 保护：已生效（%s 个 sshd 进程的 oom_score_adj 不高于 %s）\n' "$_n" "$LM_SSH_ADJ"
         else
-            printf '  SSH 保护：部分生效（%s/%s 个 sshd 进程已设置，新进程由常驻进程在数秒内设置）\n' "$_okn" "$_n"
+            if [ "$(_lm_cget mode)" = light ]; then
+                printf '  SSH 保护：部分生效（%s/%s 个 sshd 进程已设置；轻量模式没有常驻进程，开机之后才启动的 sshd 不会被设置，重新执行启用可再设置一次）\n' "$_okn" "$_n"
+            else
+                printf '  SSH 保护：部分生效（%s/%s 个 sshd 进程已设置，新进程由常驻进程在数秒内设置）\n' "$_okn" "$_n"
+            fi
         fi
     else
         printf '  SSH 保护：%s\n' "$LM_P_SSH_NOTE"
@@ -954,7 +1046,11 @@ EOF
             printf '  内存取证：未生效（常驻进程没有运行）\n'
         fi
     else
-        printf '  内存取证：%s\n' "$LM_P_FOR_NOTE"
+        if [ "$_en" = yes ] && [ "$(_lm_cget mode)" = light ]; then
+            printf '  内存取证：未启用（轻量模式不启动常驻进程；历史 OOM 次数见上面的 memory.events 计数）\n'
+        else
+            printf '  内存取证：%s\n' "$LM_P_FOR_NOTE"
+        fi
     fi
     # Snell 优先牺牲 (可选)
     if [ "$_en" = yes ] && [ "$(_lm_cget snell_sac)" = on ]; then

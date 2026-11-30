@@ -5,6 +5,9 @@
 T_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APM_HOME=$T_ROOT
 export APM_HOME
+# 资源管理的首次自动检测会改系统设置 测试默认关闭 需要它的测试自己设为 1
+APM_RESOURCE_AUTO=0
+export APM_RESOURCE_AUTO
 T_PASS=0
 T_FAIL=0
 T_TMP=$(mktemp -d)
@@ -645,6 +648,13 @@ case \$1 in
             [ -f "\${APM_SYSROOT:-}\$p" ] || { echo "FATAL read certificate: open \$p: no such file or directory" >&2; exit 1; }
         done
         [ ! -e "\$K/check_fail" ] || exit 1
+        # 旋钮 check_reject_text: 配置里含该文本时拒绝, 用来让某一个实例单独触发新版本的不兼容
+        # 文件有多行时 每一行文本都出现在配置里才拒绝 (用来模拟只有合并后才出现的全局冲突)
+        if [ -s "\$K/check_reject_text" ]; then
+            hit=1
+            while IFS= read -r t || [ -n "\$t" ]; do grep -qF "\$t" "\$f" || hit=0; done < "\$K/check_reject_text"
+            [ "\$hit" = 0 ] || { echo "FATAL decode config: unknown field in \$(head -n 1 "\$K/check_reject_text")" >&2; exit 1; }
+        fi
         [ ! -s "\$K/check_reject_version" ] || [ "\$(cat "\$K/check_reject_version")" != "\$V" ] || { echo "FATAL decode config: unknown field" >&2; exit 1; }
         exit 0
         ;;

@@ -1733,6 +1733,56 @@ $_t"
     done
 }
 
+# ---- 资源管理 (APM 自身的系统级功能 不属于任何 Core) ----
+# 只调用 resource_* 公共入口 显示与动作都在 lib/resource.sh 里 TUI 不复制逻辑
+
+tui_resource_menu() {
+    local _items _t _tier _p
+    while :; do
+        _tui_clear
+        _tui_header "资源管理"
+        _tui_do resource_status
+        printf '%s\n' "$TUI_OUT"
+        printf '\n'
+        env_probe_memory 2>/dev/null
+        _tier=$(resource_tier "${ENV_MEM_LIMIT:-0}")
+        case $(resource_mode) in
+            auto) _t="off|关闭资源管理（恢复 APM 自己修改过的设置，记住这个选择，不会被自动重新开启）" ;;
+            *) _t="on|启用资源监控（只读，不修改系统参数）" ;;
+        esac
+        _items="$_t"
+        _p=$(resource_protection)
+        if [ "$_p" = on ]; then
+            _items="$_items
+poff|关闭系统级保护（恢复 APM 修改过的参数，不覆盖你之后改过的值）"
+        elif resource_tier_protects "$_tier"; then
+            _items="$_items
+pon|开启低内存保护（先显示具体变更，确认后才修改系统参数）"
+        fi
+        tui_choose "$_items" "返回"
+        case $TUI_KEY in
+            back) return 0 ;;
+            on) _tui_need_root || continue; _tui_clear; _tui_header "启用资源监控"; _tui_do resource_enable; _tui_page ;;
+            off) _tui_need_root || continue; _tui_clear; _tui_header "关闭资源管理"; _tui_do resource_disable; _tui_page ;;
+            pon)
+                _tui_need_root || continue
+                _tui_clear
+                _tui_header "开启低内存保护"
+                _tui_do resource_protect_plan
+                printf '%s\n\n' "$TUI_OUT"
+                # 确认走统一的 tui_confirm (项目约定 回车即同意) 变更内容已经完整显示在上面 之后可随时恢复
+                if tui_confirm "以上是将要修改的系统参数。确认后才会修改，之后可随时恢复。"; then
+                    _tui_do resource_protect_enable --yes
+                    printf '%s\n' "$TUI_OUT"
+                    _tui_page
+                fi
+                ;;
+            poff) _tui_need_root || continue; _tui_clear; _tui_header "关闭系统级保护"; _tui_do resource_protect_disable; _tui_page ;;
+        esac
+        [ "${TUI_EOF:-0}" != 1 ] || return 0
+    done
+}
+
 # Manager 自更新: 选择 更新 就是确认, 只更新 Manager 本身, 实际升级由 manager_cli update 复用现有安装器完成
 # 成功后当前 TUI 进程仍是旧代码, 所以提示重新运行 apm 并退出, 避免误以为已经进入新版
 _tui_manager_confirm_update() { # 目标版本
@@ -3708,6 +3758,12 @@ more|更多导出选项"
 tui_main_menu() {
     local _extra _note
     _note=
+    # 首次检测: 没有用户选择记录且有受支持的 Core 时自动启用资源管理 (用户关闭过则永远不会再开启) 结果不打断菜单
+    if command -v resource_auto_detect >/dev/null 2>&1; then
+        # 完整捕获输出再取第一行 不能用管道截断 否则写端被 SIGPIPE 会让保护只应用一半
+        _note=$(resource_auto_detect 2>&1)
+        _note=$(printf '%s\n' "$_note" | sed -n 1p)
+    fi
     while :; do
         _tui_clear_hard
         _tui_header "Alpine Proxy Manager"
@@ -3721,14 +3777,15 @@ tui_main_menu() {
         if ! env_is_root; then _tui_warn "当前不是 root，只能查看，写操作不可用"; _extra=$((_extra + 1)); fi
         _tui_rule
         if [ -n "$_note" ]; then printf '%s\n' "$_note"; _note=; _extra=$((_extra + 1)); fi
-        # 清屏后提示符固定在第 20 行, 警告与提示各多一行
-        _tui_tick_init $((21 + _extra))
+        # 清屏后提示符固定在第 21 行, 警告与提示各多一行
+        _tui_tick_init $((22 + _extra))
         tui_choose "snell|Snell
 singbox|sing-box
 anytlsgw|AnyTLS Gateway
 status|状态与诊断
 log|日志
-manager|Manager 管理" "退出"
+manager|Manager 管理
+resource|资源管理" "退出"
         # 离开主菜单后立即停止刷新, 子菜单不受影响
         TUI_TICK_ON=0
         case $TUI_KEY in
@@ -3740,6 +3797,7 @@ manager|Manager 管理" "退出"
             status) tui_status_menu ;;
             log) tui_log_menu ;;
             manager) tui_manager_menu ;;
+            resource) tui_resource_menu ;;
         esac
         TUI_TICK_ON=0
         [ "$TUI_EXIT" != 1 ] || return 0

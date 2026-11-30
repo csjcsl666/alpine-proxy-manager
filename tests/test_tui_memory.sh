@@ -90,7 +90,7 @@ assert_eq "tui.sh 没有 nohup setsid disown cron 服务操作" 0 "$(printf '%s\
 assert_eq "tui.sh 没有 ALRM 定时信号或 sleep 循环" 0 "$(printf '%s\n' "$TUIC" | grep -c -E 'ALRM|\bsleep\b')"
 assert_eq "刷新只在主菜单函数里启动" 1 "$(printf '%s\n' "$TUIC" | grep -c '_tui_tick_init \$')"
 # 离开主菜单立即停用: tui_choose 返回后 (分发子菜单之前) 清零
-assert_eq "分发子菜单前先停用刷新" 1 "$(awk '/manager\|Manager 管理" "退出"/{f=1} f&&/TUI_TICK_ON=0/{print "y"; exit}' "$T_ROOT/lib/tui.sh" | wc -l | tr -d ' ')"
+assert_eq "分发子菜单前先停用刷新" 1 "$(awk '/resource\|资源管理" "退出"/{f=1} f&&/TUI_TICK_ON=0/{print "y"; exit}' "$T_ROOT/lib/tui.sh" | wc -l | tr -d ' ')"
 
 # ---- 真实终端里的刷新 ----
 if ! command -v tmux >/dev/null 2>&1; then
@@ -197,7 +197,7 @@ sleep 1
 assert_eq "24 行: 退出后没有残留进程" 0 "$(gone)"
 assert_fail "24 行: 会话已结束" tmux has-session -t "$TS"
 
-# --- 24 行 非 root: 多一行警告, 无效输入后再多一行提示, 仍然放得下 ---
+# --- 24 行 非 root: 多一行警告, 无效输入后再多一行提示 (主菜单多了资源管理一项后 这时放不下 刷新自动停用 只显示不刷新) ---
 start 24 APM_EUID=1000
 assert_contains "非 root 24 行: 有警告" "$(cap)" "当前不是 root"
 setmem 30
@@ -207,7 +207,7 @@ assert_contains "非 root 24 行: 无效输入提示" "$(cap)" "输入无效，�
 assert_contains "非 root 24 行: 提示符完整可见" "$(cap)" "请选择："
 setmem 31
 sleep 3.5
-assert_eq "非 root 24 行: 无效输入后仍刷新" "内存：31 / 128 MiB" "$(memrow)"
+assert_not_contains "非 root 24 行: 无效输入后放不下 不刷新 (不会写错行)" "$(cap)" "内存：31 / 128 MiB"
 tmux send-keys -t "$TS" 0 Enter
 sleep 1
 cleanup_tmux
