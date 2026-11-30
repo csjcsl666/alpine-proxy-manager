@@ -2611,6 +2611,11 @@ _tui_exit_parts() { # FILE
 # 列表里的实例卡片 (两到三行)
 _tui_inst_card() { # FILE
     local _d
+    if ! _sb_type_valid "$(kv_get "$1" type)"; then
+        printf '%s  类型 %s\n' "$(kv_get "$1" id)" "$(kv_get "$1" type)"
+        printf '  ! 本版本不认识该类型，不管理它，也会拒绝所有重新生成配置的写操作（升级 APM 或删除该实例）\n'
+        return 0
+    fi
     printf '%s  %s  监听端口 %s  %s\n' "$(kv_get "$1" id)" "$(_tui_type_label "$(kv_get "$1" type)")" "$(_tui_listen_port_text "$1")" "$(_tui_inst_state "$1")"
     _tui_exit_parts "$1"
     if [ -n "$TUI_X_NAME" ]; then
@@ -2653,6 +2658,14 @@ _tui_count_instances() {
     TUI_N_ON=$_e
 }
 
+# 版本线上游维护状态 一行 没有该线信息时不显示 (本机常量表 不联网)
+_tui_singbox_line_status() {
+    local _l
+    _l=$(core_singbox_line_status "${CF_VERSION_EXACT:-}")
+    [ -n "$_l" ] || _l=$(core_singbox_line_status "${CF_VERSION_REPORTED:-}")
+    [ -z "$_l" ] || printf '版本线：%s\n' "$_l"
+}
+
 tui_singbox_menu() {
     local _items _f _any
     while :; do
@@ -2671,6 +2684,7 @@ tui_singbox_menu() {
                 printf '管理：已接管\n'
                 printf '版本：%s\n' "${CF_VERSION_REPORTED:-未知}"
                 _tui_release_line
+                _tui_singbox_line_status
                 printf '\n'
                 _any=0
                 for _f in $(state_list_confs "$(state_instances_dir)"); do
