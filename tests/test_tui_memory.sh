@@ -90,7 +90,7 @@ assert_eq "tui.sh 没有 nohup setsid disown cron 服务操作" 0 "$(printf '%s\
 assert_eq "tui.sh 没有 ALRM 定时信号或 sleep 循环" 0 "$(printf '%s\n' "$TUIC" | grep -c -E 'ALRM|\bsleep\b')"
 assert_eq "刷新只在主菜单函数里启动" 1 "$(printf '%s\n' "$TUIC" | grep -c '_tui_tick_init \$')"
 # 离开主菜单立即停用: tui_choose 返回后 (分发子菜单之前) 清零
-assert_eq "分发子菜单前先停用刷新" 1 "$(awk '/manager\|Manager 管理" "退出"/{f=1} f&&/TUI_TICK_ON=0/{print "y"; exit}' "$T_ROOT/lib/tui.sh" | wc -l | tr -d ' ')"
+assert_eq "分发子菜单前先停用刷新" 1 "$(awk '/ecn\|ECN 管理" "退出"/{f=1} f&&/TUI_TICK_ON=0/{print "y"; exit}' "$T_ROOT/lib/tui.sh" | wc -l | tr -d ' ')"
 
 # ---- 真实终端里的刷新 ----
 if ! command -v tmux >/dev/null 2>&1; then

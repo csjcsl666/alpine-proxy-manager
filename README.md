@@ -83,7 +83,7 @@ sh -c "$(wget -qO- https://raw.githubusercontent.com/csjcsl666/alpine-proxy-mana
 
 在交互式终端直接运行 `apm` 或 `apm tui` 完整命令 `proxy-manager` 与 `proxy-manager tui` 仍然保留 两者等价
 
-- 主菜单 Snell sing-box 状态与诊断 日志 Manager 管理 数字选择 `0` 返回 主菜单的 `0` 退出 Snell 与 sing-box 是两个独立的 Core 各自直接进入
+- 主菜单 Snell sing-box AnyTLS Gateway 状态与诊断 日志 Manager 管理 ECN 管理 数字选择 `0` 返回 主菜单的 `0` 退出 Snell 与 sing-box 是两个独立的 Core 各自直接进入
 - sing-box 页面直接列出全部协议实例 每个实例显示协议 监听端口 运行状态 绑定的 SOCKS5 出口和上游健康 菜单是 管理实例 添加实例 SOCKS5 出口 启停重启 日志 更新 诊断详情 卸载 实例页只管理协议本身 启用禁用 监听端口 密码 TLS server-name UUID 拥塞控制 method 客户端配置 目标访问限制 删除 不再提供修改监听地址 已有实例的监听地址原样保留 命令行仍然可以改 SOCKS5 出口管理集中在一处 管理 SOCKS5 服务器 分配实例出口 把全部实例当前的出口列出来 选一个实例再选服务器或 DIRECT 就完成 健康监控开关 不再需要手动检查配置 修改保存前和启动前都会自动校验 失败时显示原因并保持原配置 客户端连接地址在第一次导出客户端配置时才询问 已保存的地址原样保留 底层监听 socket 等技术信息在 诊断详情 里 启用或禁用协议实例在 sing-box 运行且还有其他启用的实例时会先提示需要重启 sing-box
 - Snell 菜单里的 `查看连接信息（含 PSK）` 直接显示地址 端口和 PSK 不再逐层确认 Manager 菜单提供 查看版本 检查更新 更新 Manager 检查环境 查看帮助
 - 界面以中文为主 协议与技术名词保持原名
@@ -188,6 +188,26 @@ apm lowmem disable                       # 恢复原值 删除服务与设置文
 - 高级选项 Snell 优先被 OOM 终止 (`--snell-sacrifice`) 默认不启用 把 Snell 服务的 supervise-daemon 的后代进程的 `oom_score_adj` 提高到 300 让内存吃紧时先终止 Snell 而不是 sshd 代价是 Snell 更容易被终止 即使它不是原因 300 只是实验取样值 不是各环境的最佳值 不触碰 supervise-daemon sshd sing-box AnyTLS Gateway 与其他进程 不重启 Snell
 - 修改范围 当前网络命名空间的 `tcp_rmem` `tcp_wmem` sshd 进程的 `oom_score_adj` 一个 OpenRC 服务 `apm-lowmem` 开机时重新应用 TCP 设置 原值保存在 `/var/lib/alpine-proxy-manager/lowmem.orig` 关闭时只在当前值仍等于 APM 设置值时写回 被别人改过的不覆盖
 - 卸载 Manager 不会自动恢复这些设置 先执行 `apm lowmem disable`
+
+## ECN 管理
+
+系统级功能 直接管理内核的 TCP ECN (显式拥塞通知) 参数与系统 TCP 连接状态 不依赖 sing-box Snell 或任何代理 Core 没有安装任何 Core 也可以使用 入口 `apm` 主菜单的 `ECN 管理` 命令行 `apm ecn`
+
+```
+apm ecn status                  # 内核是否支持 tcp_ecn 当前值与含义 tcp_ecn_fallback 已建立连接的实际协商统计
+apm ecn set 0                   # 关闭 ECN
+apm ecn set 1                   # 主动收发 发起连接时请求 ECN 也接受对端的请求
+apm ecn set 2                   # 被动接受 只在对端请求时接受 内核默认
+apm ecn restore                 # 恢复切换前保存的原值
+```
+
+- 只修改运行时的 `net.ipv4.tcp_ecn` 不写 `/etc/sysctl.conf` 与 `/etc/sysctl.d` 重启后按系统配置恢复 不创建常驻进程 不抓包 不使用 eBPF
+- 第一次切换前把原值保存在 `/run/alpine-proxy-manager/ecn.orig` (重启后清空) 多次切换后 `restore` 仍回到最初的值
+- 切换只影响之后新建的连接 已有连接保持原来的协商结果 切换后要观察协商结果必须使用新建的连接
+- 需要 root 不是 root 时不会修改 也不会自动 sudo 会给出需要手动执行的 `sysctl -w` 命令 写入后回读不一致或没有权限会明确报错
+- 实际协商检查只在打开页面或运行 `status` 时执行一次 `ss -tie` 统计已建立的 TCP 连接 需要 iproute2 的 `ss` (Alpine 为 `iproute2-ss`) 没有 `-e` 时 iproute2 6.17 与 7.2 不输出 `ecn` 标记
+- 统计的是本机套接字与它的直接对端协商的结果 每条 TCP 连接各自协商 经过 TUN NAT 代理的访问由多段 TCP 组成 每一段分别协商 页面只反映本机这一段 不代表端到端 本机回环连接与本机 TUN 接口上的连接 (另一端在本机内核里) 不计入 页面单独显示这两类的条数 检测到 TUN 接口但读不到它的地址时会提示数字可能包含 TUN 本机段
+- `ecn` 表示握手时双方成功协商 `ecnseen` 只表示见过带 ECT 码点的包 不是 CE 拥塞标记 不能据此判断发生过拥塞 没有可统计的连接时显示 无可检测连接 不当作失败
 
 ## AnyTLS Gateway
 

@@ -58,7 +58,7 @@ mainmenu=$(printf '%s\n' "$out" | sed -n '/^请选择/q;/^----/,$p')
 for gone in "Core 管理" "协议实例" "目标访问限制" "SOCKS 出口" "客户端配置导出"; do
     assert_not_contains "主菜单不再有顶层 $gone" "$mainmenu" "$gone"
 done
-assert_eq "主菜单有 6 个入口" 6 "$(printf '%s\n' "$mainmenu" | grep -c '^[1-9]\. ')"
+assert_eq "主菜单有 7 个入口 (含 ECN 管理)" 7 "$(printf '%s\n' "$mainmenu" | grep -c '^[1-9]\. ')"
 assert_contains "主菜单显示 Snell 运行中" "$out" "Snell      ● 运行中"
 assert_contains "主菜单显示 sing-box 运行中" "$out" "sing-box   ● 运行中"
 assert_contains "已接管" "$out" "已接管"
