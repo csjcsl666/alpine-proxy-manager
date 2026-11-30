@@ -323,6 +323,22 @@ _rpt_singbox_line_status() {
     [ -z "$_l" ] || printf '  版本线：%s\n' "$_l"
 }
 
+# 资源档位提示 (按有效内存上限 只读命令里自己探测)
+_rpt_singbox_mem_note() {
+    local _n
+    env_probe_memory 2>/dev/null
+    _n=$(core_singbox_mem_note "${ENV_MEM_LIMIT:-0}")
+    [ -z "$_n" ] || printf '  %s\n' "$_n"
+}
+
+# 上次更新被打断的痕迹: 旧二进制备份 .old 只在更新进行中存在, 验证通过后会删除
+# 只读命令只提示 不处理 恢复由 sing-box update 执行
+_rpt_singbox_interrupted() {
+    [ -n "${CF_BINARY:-}" ] || return 0
+    [ -e "$(env_path "$CF_BINARY").old" ] || [ -L "$(env_path "$CF_BINARY").old" ] || return 0
+    printf '  警告：发现 %s.old, 上次更新可能被打断, 执行 sing-box update 会先自动判断并恢复或清理\n' "$CF_BINARY"
+}
+
 _rpt_version_line() {
     printf '  版本：%s (二进制自报' "${CF_VERSION_REPORTED:-未知}"
     if [ -n "$CF_VERSION_EXACT" ] && [ "$CF_VERSION_EXACT" != unknown ] && [ "${CF_VERSION_EXACT#v}" != "${CF_VERSION_REPORTED#v}" ]; then printf '; 发布 %s' "$CF_VERSION_EXACT"; fi
@@ -455,6 +471,7 @@ report_singbox_status() {
     fi
     _rpt_version_line
     _rpt_singbox_line_status
+    _rpt_singbox_interrupted
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
     _rpt_service_line
     _rpt_listeners
@@ -472,6 +489,8 @@ report_singbox_info() {
     fi
     _rpt_version_line
     _rpt_singbox_line_status
+    _rpt_singbox_interrupted
+    _rpt_singbox_mem_note
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
     _rpt_service_line
     _rpt_listeners

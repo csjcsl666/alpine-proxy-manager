@@ -987,3 +987,13 @@ core_singbox_line_status() { # VERSION
         14) printf '1.14 线 官方维护中 (2026-11-30 核对时最新为 v1.14.6) 最新版本以官方发布为准\n' ;;
     esac
 }
+
+# 按有效内存上限 (字节) 给出 sing-box 在需要保护的档位 (64 与 128 MiB) 的说明 只提示 不阻止任何操作
+# 文字只有一个来源: 资源管理的 sing-box 适配层 (lib/resource_singbox.sh) 其他档位不输出
+core_singbox_mem_note() { # LIMIT_BYTES
+    local _t
+    command -v resource_tier >/dev/null 2>&1 || return 0
+    _t=$(resource_tier "${1:-}")
+    resource_tier_protects "$_t" || return 0
+    resource_adapter_singbox_note "$_t"
+}

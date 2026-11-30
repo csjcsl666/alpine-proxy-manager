@@ -1192,6 +1192,9 @@ singbox_install() {
     _sb_say "  配置：$SB_CONF (由实例生成, 请用 proxy-manager sing-box add 管理, 不要手工编辑)"
     _sb_say "  日志：$SB_LOG_DIR"
     _sb_say "  添加实例：proxy-manager sing-box add anytls hysteria2 tuic 或 shadowsocks"
+    env_probe_memory 2>/dev/null
+    _a=$(core_singbox_mem_note "${ENV_MEM_LIMIT:-0}")
+    [ -z "$_a" ] || _sb_say "$_a"
     trap - EXIT
     _snell_cleanup
 }
@@ -2329,6 +2332,124 @@ singbox_egress() {
     fi
 }
 
+# ---- update 辅助 ----
+
+# 版本比较: A 严格低于 B 时返回 0, 只比较数字段 (v1.13.14 与 1.13.14 等价)
+_sb_ver_lt() {
+    awk -v a="${1#v}" -v b="${2#v}" 'BEGIN {
+        na = split(a, x, /[^0-9]+/); nb = split(b, y, /[^0-9]+/)
+        n = na > nb ? na : nb
+        for (i = 1; i <= n; i++) {
+            p = x[i] + 0; q = y[i] + 0
+            if (p < q) exit 0
+            if (p > q) exit 1
+        }
+        exit 1 }'
+}
+
+# 新二进制拒绝当前合并配置时, 逐个实例单独检查, 指出是哪个实例的问题
+# 只做诊断, 不改任何配置 候选配置写在 staging 里
+_sb_diagnose_instances() { # NEWBIN
+    local _f _id _d _c _bad _out
+    _bad=0
+    for _f in $(state_list_confs "$(state_instances_dir)"); do
+        [ "$(kv_get "$_f" enabled)" = true ] || continue
+        _sb_type_valid "$(kv_get "$_f" type)" || continue
+        _id=$(basename "$_f" .conf)
+        _d=$SNELL_STAGING/diag-$_id
+        mkdir -p -- "$_d" || continue
+        cp -- "$_f" "$_d/" || continue
+        _c=$_d/config.json
+        sb_generate_config "$_d" > "$_c" 2>/dev/null || continue
+        if ! _out=$("$1" check -c "$_c" 2>&1); then
+            _bad=1
+            apm_err "实例 $_id (类型 $(kv_get "$_f" type)) 单独检查失败:"
+            printf '%s\n' "$_out" | head -n 3 | sed 's/^/    /' >&2
+        fi
+    done
+    [ "$_bad" = 1 ] || apm_err "每个实例单独检查都通过, 问题出在合并后的全局配置 (例如端口冲突或出站引用)"
+    return 0
+}
+
+# 上次更新被强杀 (断电 SIGKILL) 后的恢复
+# 更新流程是 旧二进制 -> .old 新二进制 -> 正式路径 验证通过后才更新元数据 并删除 .old
+# 所以元数据记录的版本永远是最后一个已验证的版本, 以它为准:
+#   正式路径的二进制自报版本等于元数据 -> .old 是残留 删除
+#   不等 (缺失 损坏 或是未验证的新版本) 且 .old 自报版本等于元数据 -> 用 .old 恢复
+#   两者都对不上 -> 不处理 拒绝并说明
+_sb_recover_interrupted() {
+    local _bin _old _meta _want _cur _oldv _was
+    _bin=$(env_path "$SB_BIN")
+    _old=$_bin.old
+    [ -e "$_old" ] || [ -L "$_old" ] || return 0
+    _meta=$(core_meta_file singbox)
+    # 只处理有 Manager 元数据证明归属的部署, 其余交给后面的归属检查拒绝
+    [ "$(kv_get "$_meta" managed)" = true ] && [ "$(kv_get "$_meta" core)" = singbox ] || return 0
+    _want=$(kv_get "$_meta" reported_version)
+    if [ -z "$_want" ] || [ -L "$_old" ]; then
+        apm_err "发现 $SB_BIN.old 但元数据没有可信的版本记录, 无法判断是否为中断的更新, 拒绝继续 请人工确认后处理该文件"
+        return 1
+    fi
+    _cur=
+    if [ -f "$_bin" ] && [ "$(core_file_kind "$_bin")" = elf ]; then
+        _cur=$(_core_timeout "$_bin" version 2>&1 | sed -n 's/^sing-box version \([^ ]*\).*/\1/p' | head -n 1)
+    fi
+    if [ "$_cur" = "$_want" ]; then
+        rm -f -- "$_old"
+        _sb_say "清理了上次更新遗留的 $SB_BIN.old (当前二进制与元数据一致)"
+        return 0
+    fi
+    _oldv=
+    if [ "$(core_file_kind "$_old")" = elf ]; then
+        _oldv=$(_core_timeout "$_old" version 2>&1 | sed -n 's/^sing-box version \([^ ]*\).*/\1/p' | head -n 1)
+    fi
+    if [ "$_oldv" != "$_want" ]; then
+        apm_err "发现 $SB_BIN.old 但它的版本 (${_oldv:-无法执行}) 与元数据记录的 $_want 不一致, 无法安全恢复, 拒绝继续 两个文件都没有被改动"
+        return 1
+    fi
+    _sb_say "检测到上次更新被中断 (当前二进制自报 ${_cur:-无} 与元数据 $_want 不一致), 用 $SB_BIN.old 恢复"
+    core_discover singbox
+    _was=$CF_SERVICE_STATE
+    if [ "$_was" = started ]; then
+        { _sb_rc stop >/dev/null 2>&1 && _sb_wait_stopped; } || { apm_err "停止 sing-box 失败, 恢复已中止, 没有改动任何文件"; return 1; }
+    fi
+    if ! mv -f -- "$_old" "$_bin"; then
+        apm_err "恢复 $SB_BIN 失败, 备份仍在 $_old"
+        return 1
+    fi
+    if [ "$_was" = started ]; then
+        if _sb_rc start >/dev/null 2>&1 && _sb_wait_healthy; then
+            _sb_say "已恢复到 $_want 并重新运行"
+        else
+            apm_err "已恢复二进制到 $_want 但服务没有进入健康状态, 请查看日志"
+            return 1
+        fi
+    else
+        _sb_say "已恢复到 $_want (更新前未在运行 不启动)"
+    fi
+    return 0
+}
+
+# 更新前: 已知类型的启用实例必须自身有效 否则更新后的健康检查会拿无效端口去等监听 把一次正常的更新误判为失败并回滚
+# 不认识的类型不在这里处理 (更新不会重新生成配置 它们按降级保护规则管理)
+_sb_update_precheck_instances() {
+    local _f _bad _out
+    _bad=0
+    for _f in $(state_list_confs "$(state_instances_dir)"); do
+        [ "$(kv_get "$_f" enabled)" = true ] || continue
+        _sb_type_valid "$(kv_get "$_f" type)" || continue
+        if ! _out=$(sb_instance_validate "$_f" 2>&1); then
+            _bad=1
+            printf '%s\n' "$_out" | sed 's/^/  /' >&2
+        fi
+    done
+    if [ "$_bad" = 1 ]; then
+        apm_err "存在无效的实例文件 (见上), 更新会把它们的端口当作必须监听并误判失败 请先修复或用 sing-box delete 删除后再更新 没有改动任何文件"
+        return 1
+    fi
+    return 0
+}
+
 # ---- update ----
 
 singbox_update() {
@@ -2348,10 +2469,15 @@ singbox_update() {
     _snell_need_root || return 4
     _snell_lock || return 4
     trap '_snell_cleanup' EXIT
+    _sb_recover_interrupted || return 1
     _sb_require_managed yes || return 4
+    _sb_update_precheck_instances || return 1
     _cur_exact=$CF_VERSION_EXACT
     _sb_say "当前 release：$_cur_exact (二进制自报 ${CF_VERSION_REPORTED:-未知})"
     _sb_say "目标 release：$_tag"
+    if [ "$_cur_exact" != "$_tag" ] && [ -n "$_cur_exact" ] && _sb_ver_lt "$_tag" "$_cur_exact"; then
+        _sb_say "这是降级 ($_cur_exact -> $_tag): 先用目标二进制检查当前配置 不兼容会拒绝 通过后才替换 旧二进制保留到验证完成"
+    fi
     if [ "$_cur_exact" = "$_tag" ] && [ "$_force" = 0 ] && [ "$CF_STATE" != broken ]; then
         _sb_say "已经是目标版本, 无需更新 (--force 可强制重装二进制)"
         return 0
@@ -2363,7 +2489,8 @@ singbox_update() {
     _sb_say "用新二进制检查当前配置"
     if ! "$SB_NEW_BIN" check -c "$(env_path "$SB_CONF")" >/dev/null 2>&1; then
         "$SB_NEW_BIN" check -c "$(env_path "$SB_CONF")" 2>&1 | sed 's/^/    /' >&2
-        apm_err "新版本 $_tag 无法通过当前配置的 sing-box check, 拒绝升级, 现有版本未改动"
+        _sb_diagnose_instances "$SB_NEW_BIN"
+        apm_err "目标版本 $_tag 无法通过当前配置的 sing-box check, 拒绝更新, 现有版本与配置未改动"
         return 1
     fi
     _bin=$(env_path "$SB_BIN")
