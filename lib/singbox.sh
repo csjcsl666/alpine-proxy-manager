@@ -693,11 +693,33 @@ ${_eff#socks:}" ;; esac
     done
 }
 
+# 降级保护: 实例目录里有本版本不认识的类型 (例如更新的 APM 创建的新协议实例) 时 拒绝一切会重新生成配置的写操作
+# 否则 重新生成的 config.json 会静默丢弃这些入站 实例文件还在 服务却已经不再监听 (旧版本实测 见技术文档仓库)
+# 出路 升级 APM 到认识该类型的版本 或者用 sing-box delete 实例ID 删除这些实例 (删到没有不认识的类型后写操作恢复)
+_sb_unknown_types() { # INSTANCES_DIR  输出 实例ID:类型 每行一个
+    local _f _t
+    for _f in $(state_list_confs "$1"); do
+        _t=$(kv_get "$_f" type)
+        _sb_type_valid "$_t" && continue
+        printf '%s:%s\n' "$(kv_get "$_f" id)" "${_t:-空}"
+    done
+}
+_sb_refuse_unknown_types() { # INSTANCES_DIR
+    local _u
+    _u=$(_sb_unknown_types "$1")
+    [ -z "$_u" ] && return 0
+    apm_err "拒绝写入 sing-box 配置: 存在本版本 ($(apm_version)) 不认识的实例类型, 重新生成配置会静默丢弃它们"
+    printf '%s\n' "$_u" | sed 's/^/  实例 /; s/:/ 类型 /' >&2
+    apm_err "请升级 APM 到认识这些类型的版本, 或用 sing-box delete 实例ID 删除这些实例"
+    return 1
+}
+
 # 由实例目录生成完整的 sing-box 配置到标准输出, 只包含启用的实例, 按实例 ID 排序, 输出稳定
 # 没有任何实例开启目标访问限制且没有任何实例绑定 SOCKS 出口时不输出 route 与额外出站, 配置与没有这些功能时逐字节相同
 # 任何实例的限制或出口绑定无效都整体失败, 绝不退回不限制或 direct
 sb_generate_config() { # INSTANCES_DIR
     local _f _first _rules _obs _exp
+    _sb_refuse_unknown_types "$1" || return 1
     _rules=$(_sb_route_rules "$1") || return 1
     _obs=$(_sb_socks_outbounds "$1") || return 1
     _exp=$(_sbh_experimental "$_obs")
@@ -1563,6 +1585,10 @@ singbox_list() {
     printf 'sing-box 实例\n'
     for _f in $(state_list_confs "$(state_instances_dir)"); do
         _any=1
+        if ! _sb_type_valid "$(kv_get "$_f" type)"; then
+            printf '  %s  %s  类型未知, 本版本不管理也不会生成配置 (需要更新的 APM, 或用 sing-box delete 删除)\n' "$(kv_get "$_f" id)" "$(kv_get "$_f" type)"
+            continue
+        fi
         if [ "$(kv_get "$_f" enabled)" = true ]; then
             _st=启用
             _sb_inst_listening "$_f" && _st="启用, 监听中"
@@ -1573,6 +1599,22 @@ singbox_list() {
             "$(if _sb_type_tls "$(kv_get "$_f" type)"; then printf 'SNI %s' "$(kv_get "$_f" tls.server_name)"; else printf 'method %s' "$(kv_get "$_f" credential.method)"; fi)"
     done
     [ "$_any" = 1 ] || printf '  (没有实例)\n'
+}
+
+# 配置里没有写 但 sing-box 官方文档明确写出的默认行为 (只列文档原文给出默认的项 没写默认的不猜)
+# 来源 sing-box.sagernet.org configuration/inbound/hysteria2 tuic anytls 2026-11-30 核对
+_sb_show_official_defaults() { # TYPE
+    case $1 in
+        hysteria2)
+            printf '  官方默认 (配置里没有写)：不限速 (up_mbps down_mbps 为空时不限制) 认证失败的客户端收到 404 页面 (没有配置 masquerade) 不启用混淆 (obfs)\n'
+            ;;
+        tuic)
+            printf '  官方默认 (配置里没有写)：认证等待 3s (auth_timeout) 心跳间隔 10s (heartbeat)\n'
+            ;;
+        anytls)
+            printf '  官方默认 (配置里没有写)：使用官方内置的默认 padding scheme\n'
+            ;;
+    esac
 }
 
 singbox_show() {
@@ -1613,6 +1655,7 @@ singbox_show() {
             printf '  内部 %s Listener：未监听\n' "$(_sb_proto_label "$_p")"
         fi
     done
+    _sb_show_official_defaults "$_t"
     _sb_policy_show "$_f"
     _sb_egress_show "$_f"
     printf '  说明：这是容器或系统内部的监听状态, 公网可达性 (NAT 与防火墙) 没有验证\n'

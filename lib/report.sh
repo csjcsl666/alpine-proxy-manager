@@ -315,6 +315,14 @@ _rpt_state_line() {
 }
 
 # 版本行: 二进制自报的版本, 发布名不同时再附上
+# 版本线维护状态 (本机常量表 不联网) 没有该线信息时不输出
+_rpt_singbox_line_status() {
+    local _l
+    _l=$(core_singbox_line_status "${CF_VERSION_EXACT:-}")
+    [ -n "$_l" ] || _l=$(core_singbox_line_status "${CF_VERSION_REPORTED:-}")
+    [ -z "$_l" ] || printf '  版本线：%s\n' "$_l"
+}
+
 _rpt_version_line() {
     printf '  版本：%s (二进制自报' "${CF_VERSION_REPORTED:-未知}"
     if [ -n "$CF_VERSION_EXACT" ] && [ "$CF_VERSION_EXACT" != unknown ] && [ "${CF_VERSION_EXACT#v}" != "${CF_VERSION_REPORTED#v}" ]; then printf '; 发布 %s' "$CF_VERSION_EXACT"; fi
@@ -446,6 +454,7 @@ report_singbox_status() {
         return 0
     fi
     _rpt_version_line
+    _rpt_singbox_line_status
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
     _rpt_service_line
     _rpt_listeners
@@ -462,6 +471,7 @@ report_singbox_info() {
         return 0
     fi
     _rpt_version_line
+    _rpt_singbox_line_status
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
     _rpt_service_line
     _rpt_listeners
