@@ -1257,7 +1257,7 @@ snell_export() { # surge | url | info [--secret] | show [--secret] | secret
             fi
             ;;
         sing-box|qr)
-            apm_err "Snell 导出只提供 surge url info show secret (sing-box 与二维码不在 1.0.0 的 Snell 范围)"
+            apm_err "Snell 导出只提供 surge url info show secret (sing-box 与二维码不在 Snell 导出的范围)"
             return 3
             ;;
         *) apm_err "未知的 export 操作: $_act"; return 2 ;;

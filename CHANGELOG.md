@@ -1,8 +1,8 @@
 # 更新记录
 
-## 1.0.0-rc.1 (未发布 候选版本)
+## v1.0.0 (2026-12-02)
 
-1.0.0 的范围已冻结 以下是相对 v0.9.7 的全部变化 所有容量与资源数据来自受限 cgroup 模拟 不是真实 VPS 不得当作支持的连接数
+1.0.0 首个 1.x 正式版 以下是相对 v0.9.7 的全部变化 所有容量与资源数据来自受限 cgroup 模拟 不是真实 VPS 不得当作支持的连接数 真实验收环境是实际有效内存约 183 MiB 的 Alpine 3.23 LXC 容器 不是 64 MiB 或 128 MiB 整机 公网客户端验收与 Surge 6 人工验证没有完成 记录为已知限制 发布后继续验证
 
 ### 概览
 
@@ -79,7 +79,7 @@
 
 - 新增 `tests/test_singbox_vless.sh` `test_singbox_consistency.sh` 与 VLESS 官方 Core 真实流量验收 `tests/official-singbox-vless-smoke.sh` (真实 REALITY 握手 10 MiB 双向 并发 错误凭据拒绝 探测转发 握手目标故障 配对核对) 加入 CI 官方 Core 验证 job 官方 Core 的测试版本由 v1.13.14 与 v1.14.2 改为 v1.13.21 与 v1.14.6
 - 单个测试文件超时从 20 分钟放宽到 30 分钟 alpine 作业超时从 40 分钟放宽到 60 分钟 (集成后 `test_tui.sh` 实测约 22 分钟)
-- 修复测试 `test_resource.sh` 遗留子进程断言在 bash 下永远数到 1 的缺陷 (命令替换的子 shell 自己被计入) 并加入反向对照 修复一处在主线上从未真正执行的测试步骤
+- 修复测试 `test_resource.sh` 遗留子进程断言 它在 bash 下永远数到 1 (命令替换的子 shell 自己被计入) 在 Alpine 上因 busybox ps 不支持 --ppid 永远数到 0 (空转) 现在直接读 /proc 并有一个真有遗留进程时必须检出的反向对照 修复一处在主线上从未真正执行的测试步骤 只读浏览的升级兼容测试不再依赖版本恰好相同才不改动数据
 - shellcheck 以 CI 同版本 (Alpine 3.24 shellcheck 0.11.0) 校验 零告警
 
 ### 已知限制

@@ -13,7 +13,8 @@ esac
 
 assert_ok "VERSION 是 semver 形式" sh -c "grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?\$' '$T_ROOT/VERSION'"
 # 第三方组件 graftcp 的版本号 (v0.8.3-apm1) 恰好与 Manager 某个版本号相同, 它是另一个组件的版本, 不算重复写死
-if grep -rn -F "$ver" "$T_ROOT/bin" "$T_ROOT/lib" "$T_ROOT/install.sh" 2>/dev/null | grep -v -i graftcp | grep -q .; then
+# 配置兼容规则登记表 (lib/compat.sh) 里的 1.0.0 是 规则的生效版本 (Snell 配置规范从哪个 Manager 版本起生效) 是固定的规则常量 不是本程序当前版本的副本 发版时 VERSION 恰好等于它 所以只排除这一条登记行 以及纯注释行 (注释里提到里程碑版本号不是代码里的版本副本)
+if grep -rn -F "$ver" "$T_ROOT/bin" "$T_ROOT/lib" "$T_ROOT/install.sh" 2>/dev/null | grep -v -i graftcp | grep -v "lib/compat.sh:[0-9]*:[[:space:]]*printf 'manager|snell|snell-config-1|" | grep -v ":[0-9]*:[[:space:]]*#" | grep -q .; then
     t_fail "版本号不得在代码中重复写死"
 else
     t_pass "版本号不得在代码中重复写死"
