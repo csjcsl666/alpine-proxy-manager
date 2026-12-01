@@ -14,8 +14,8 @@ failed=0
 leaked=0
 for t in test_*.sh; do
     printf '== %s\n' "$t"
-    # 单个测试文件最多 20 分钟 防止交互式菜单的按键序号变化后无限等待输入
-    if command -v timeout >/dev/null 2>&1; then timeout 1200 sh "./$t" || failed=$((failed + 1)); else sh "./$t" || failed=$((failed + 1)); fi
+    # 单个测试文件最多 30 分钟 (test_tui.sh 在集成后实测 1339 秒 两套回归并行时) 防止交互式菜单的按键序号变化后无限等待输入
+    if command -v timeout >/dev/null 2>&1; then timeout 1800 sh "./$t" || failed=$((failed + 1)); else sh "./$t" || failed=$((failed + 1)); fi
     _n=$(t_reap_dir "$APM_TEST_REG")  # 被超时杀掉或中断的测试没来得及自己回收
     if [ "${_n:-0}" -gt 0 ]; then
         printf '  FAIL %s 结束后仍有 %s 个登记的进程或 tmux 会话, 已回收\n' "$t" "$_n"
