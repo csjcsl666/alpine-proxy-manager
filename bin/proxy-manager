@@ -100,19 +100,26 @@ case ${1:-help} in
             *) apm_err "未知的 core 子命令: $2"; usage >&2; exit 2 ;;
         esac
         ;;
-    snell) shift; snell_cli "$@"; exit $? ;;
+    snell)
+        shift
+        _core_cmd=${1:-}
+        snell_cli "$@"
+        _core_rc=$?
+        # 资源管理是 APM 自己的功能 任何 Core 安装成功后都做一次首次检测 (没有适配层的 Core 不会被启用也不会被虚假宣称支持)
+        if [ "$_core_cmd" = install ] && [ "$_core_rc" -eq 0 ]; then resource_auto_detect || :; fi
+        exit "$_core_rc"
+        ;;
     anytls-gateway) shift; agw_cli "$@"; exit $? ;;
     manager) shift; manager_cli "$@"; exit $? ;;
     lowmem) shift; lowmem_cli "$@"; exit $? ;;
     resource) shift; resource_cli "$@"; exit $? ;;
     sing-box|singbox)
         shift
-        _sb_cmd=${1:-}
+        _core_cmd=${1:-}
         singbox_cli "$@"
-        _sb_rc=$?
-        # 安装成功后做资源管理的首次检测 (没有用户选择记录时自动启用 失败不影响安装结果)
-        if [ "$_sb_cmd" = install ] && [ "$_sb_rc" -eq 0 ]; then resource_auto_detect || :; fi
-        exit "$_sb_rc"
+        _core_rc=$?
+        if [ "$_core_cmd" = install ] && [ "$_core_rc" -eq 0 ]; then resource_auto_detect || :; fi
+        exit "$_core_rc"
         ;;
     help|--help|-h) usage ;;
     *) apm_err "未知命令: $1"; usage >&2; exit 2 ;;

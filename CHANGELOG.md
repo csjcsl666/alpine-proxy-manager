@@ -13,6 +13,7 @@
 
 ### 新增
 
+- 资源管理的定位 (未发布) 它是 APM 全局内置功能 与 Snell sing-box 同属一级菜单 不属于任何 Core 子菜单或命令 任何 Core 安装成功后都做一次首次检测 没有适配层的 Core (目前是 Snell) 页面明确显示暂不支持 入口不会因为只装了 Snell 而隐藏 用户关闭后卸载 purge 重装 Core 都不会覆盖关闭选择
 - 资源管理 (未发布) APM 自身的系统级功能 主菜单独立入口 7 资源管理 不属于任何 Core 命令 `proxy-manager resource status | enable | disable | protect plan | protect enable [--yes] | protect disable | log` 两层架构 公共层 (档位分类 资源状态 启用关闭 持久选择) 与 Core 适配层 (1.0.0 只有 sing-box 其他 Core 明确显示暂不支持 不套用 sing-box 的策略)
 - 资源监控 默认开启 首次检测到受支持的 Core (sing-box install 之后 或首次进入 TUI 或查看状态) 自动开启 只读 /proc 与 /sys 不常驻 不后台轮询 资源状态分 正常 警告 危险 依据 cgroup 的 oom_kill 与 max 事件相对上次记录的变化 没有数据支持的百分比阈值不使用 CPU 文件描述符 TCP 重传率 连接数趋势尚未实现 状态页明确列出
 - 系统级保护 与监控分离 64 与 128 MiB 档推荐开启低内存保护 修改 TCP 缓冲 sshd 的 oom_score_adj 之前必须先展示具体变更 `protect plan` 预览 管理员确认后才修改 (TUI 走统一确认 命令行必须显式 `--yes`) 256 MiB 及以上默认只监控 不修改 TCP 缓冲 不设连接数上限 每次变更记录修改前后参数与执行日志 (resource.log 保留最近 200 行) 原值保存在 lowmem.orig 关闭时只恢复仍等于 APM 设置值的参数 不覆盖管理员后来改过的值

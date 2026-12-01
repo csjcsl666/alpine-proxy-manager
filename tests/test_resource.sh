@@ -346,4 +346,39 @@ assert_eq "适配层没有后台进程语法" 0 "$(grep -v '^[[:space:]]*#' "$T_
 assert_eq "资源管理没有调用 ss ps netstat" 0 "$(grep -v '^[[:space:]]*#' "$T_ROOT/lib/resource.sh" "$T_ROOT/lib/resource_singbox.sh" | grep -cE '\b(ss|ps|netstat|top|dmesg)\b[[:space:]]+-?')"
 # 保护用轻量模式 (没有常驻进程)
 assert_contains "保护调用的是轻量模式" "$(grep 'lowmem_enable' "$T_ROOT/lib/resource.sh" | grep -v '^[[:space:]]*#')" "--light"
+
+# ---- 产品定位: 独立一级入口 不属于任何 Core 不因 Core 类型隐藏或改变用户选择 ----
+# 只有 Snell: 入口仍在主菜单 页面明确显示暂不支持 不假装支持
+new_s q1; setmem 64; setevents 0 0
+"$PM" snell install --port 20000 --psk-stdin >/dev/null 2>&1 <<EOF
+ResourceSnellPskNotSecret0123456789
+EOF
+OUT=$(printf '0\n' | ( tui_run ) 2>&1)
+assert_contains "只有 Snell 时主菜单仍有资源管理入口" "$OUT" "7. 资源管理"
+OUT=$(printf '7\n0\n0\n' | ( tui_run ) 2>&1)
+assert_contains "只有 Snell 时页面显示暂不支持" "$OUT" "暂不支持：Snell"
+assert_contains "只有 Snell 时显示没有受支持的 Core" "$OUT" "受支持的 Core：没有"
+assert_not_contains "不虚假宣称已启用保护" "$OUT" "系统级保护：已开启"
+# 命令行入口是顶层命令 与 Core 子命令无关
+assert_contains "帮助里 resource 是顶层命令" "$("$PM" help 2>&1 | grep '^  resource')" "资源管理"
+assert_eq "sing-box 子命令里没有 resource" 0 "$("$PM" sing-box help 2>&1 | grep -c 'resource')"
+assert_eq "snell 子命令里没有 resource" 0 "$("$PM" snell help 2>&1 | grep -c 'resource')"
+# 任何 Core 安装成功后都做首次检测 Snell 安装不会启用 (没有适配层)
+new_s q2; setmem 2048; setevents 0 0
+APM_RESOURCE_AUTO=1 "$PM" snell install --port 20000 --psk-stdin >/dev/null 2>&1 <<EOF
+ResourceSnellPskNotSecret0123456789
+EOF
+assert_eq "只装 Snell 不产生资源管理记录" unset "$(resource_mode)"
+# 随后安装 sing-box 才启用
+APM_RESOURCE_AUTO=1 "$PM" sing-box install >/dev/null 2>&1
+assert_eq "再装 sing-box 后启用" auto "$(resource_mode)"
+# 用户关闭后 Core 类型变化 (卸载再装 sing-box 与新增 Snell) 都不覆盖关闭选择
+"$PM" resource disable >/dev/null 2>&1
+assert_eq "已关闭" off "$(resource_mode)"
+"$PM" sing-box uninstall >/dev/null 2>&1
+APM_RESOURCE_AUTO=1 "$PM" sing-box install >/dev/null 2>&1
+assert_eq "卸载再安装 sing-box 不覆盖关闭选择" off "$(resource_mode)"
+"$PM" sing-box uninstall --purge >/dev/null 2>&1
+APM_RESOURCE_AUTO=1 "$PM" sing-box install >/dev/null 2>&1
+assert_eq "purge 后再安装也不覆盖关闭选择" off "$(resource_mode)"
 t_done
