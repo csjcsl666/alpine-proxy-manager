@@ -207,7 +207,7 @@ out=$(tui '1\n0\n0\n')
 assert_not_contains "TUI: Snell 菜单里没有 ECN" "$out" "tcp_ecn"
 out=$(tui '2\n0\n0\n')
 assert_not_contains "TUI: sing-box 菜单里没有 ECN" "$out" "tcp_ecn"
-out=$(tui '7\n0\n0\n')
+out=$(tui '8\n0\n0\n')
 assert_contains "TUI: ECN 页显示 tcp_ecn" "$out" "tcp_ecn：2"
 assert_contains "TUI: ECN 页显示 fallback" "$out" "tcp_ecn_fallback"
 assert_contains "TUI: 没有连接显示无可检测连接" "$out" "无可检测连接"
@@ -216,20 +216,20 @@ assert_contains "TUI: 主动收发" "$out" "主动收发（tcp_ecn=1）"
 assert_contains "TUI: 被动接受" "$out" "被动接受（tcp_ecn=2）"
 assert_contains "TUI: 恢复" "$out" "恢复切换前的原值"
 # 主动收发(2) 回车 返回(0) 退出(0)
-out=$(APM_TUI_PAUSE=1 tui '7\n2\n\n0\n0\n')
+out=$(APM_TUI_PAUSE=1 tui '8\n2\n\n0\n0\n')
 assert_eq "TUI: 选主动收发后 tcp_ecn=1" 1 "$(cat "$P")"
 assert_contains "TUI: 显示执行结果" "$out" "tcp_ecn：2 -> 1"
 assert_contains "TUI: 切换后页面显示新值" "$out" "tcp_ecn：1"
-out=$(tui '7\n1\n0\n0\n')
+out=$(tui '8\n1\n0\n0\n')
 assert_eq "TUI: 关闭 ECN 后 tcp_ecn=0" 0 "$(cat "$P")"
-out=$(tui '7\n4\n0\n0\n')
+out=$(tui '8\n4\n0\n0\n')
 assert_eq "TUI: 恢复后回到原值 2" 2 "$(cat "$P")"
-out=$(EUID_T=1000 tui '7\n3\n0\n0\n')
+out=$(EUID_T=1000 tui '8\n3\n0\n0\n')
 assert_eq "TUI 非 root: 值不变" 2 "$(cat "$P")"
 assert_contains "TUI 非 root: 提示手动命令" "$out" "sudo sysctl -w net.ipv4.tcp_ecn=2"
 # TUI 页面显示与实际内核状态一致 (有连接时)
 { conn 42001 ecn ecnseen; conn 42002; } > "$T_TMP/ss.out"
-out=$(tui '7\n0\n0\n')
+out=$(tui '8\n0\n0\n')
 assert_contains "TUI: 连接统计与 ss 一致 (2 条 1 条协商)" "$out" "统计的连接：2"
 assert_contains "TUI: 已协商 1" "$out" "已协商 ECN（ecn）：1"
 
