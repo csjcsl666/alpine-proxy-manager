@@ -165,6 +165,14 @@ assert_eq "拒绝时没有停服务" 0 "$(count_calls stop)"
 assert_eq "拒绝时二进制不变" "$BIN0" "$(cksum < "$(BIN)")"
 assert_eq "拒绝时配置不变" "$CF0" "$(cfgsum)"
 assert_ok "拒绝后仍运行" running
+# 重启同理: 坏实例文件会让重启后起不来 所以事先拒绝 运行中的服务保持不动
+: > "$K/calls"
+OUT=$("$PM" sing-box restart 2>&1)
+assert_eq "实例文件损坏时重启被拒绝" 1 $?
+assert_contains "重启拒绝指出损坏的实例文件" "$OUT" "Bad-01.conf"
+assert_contains "重启拒绝说明出路" "$OUT" "请先修复或用 sing-box delete 删除后再重启"
+assert_eq "拒绝重启时没有调用 restart" 0 "$(count_calls restart)"
+assert_ok "拒绝重启后仍运行" running
 # 不认识类型的实例不阻止更新 (更新不重新生成配置)
 rm -f "$I/Bad-01.conf"
 printf 'id=V-01\nname=V-01\ntype=vless\nenabled=true\nlisten=::\nlisten_port=20999\n' > "$I/V-01.conf"

@@ -1210,6 +1210,7 @@ singbox_start() {
         _sb_say "sing-box 已经在运行"
         return 0
     fi
+    _sb_update_precheck_instances 启动 || return 1
     if ! _sb_rc start >/dev/null 2>&1; then
         core_discover singbox
         _sb_show_failure
@@ -1241,6 +1242,7 @@ singbox_restart() {
     _snell_lock || return 4
     trap '_snell_cleanup' EXIT
     _sb_require_managed no || return 4
+    _sb_update_precheck_instances 重启 || return 1
     if ! _sb_rc restart >/dev/null 2>&1; then
         core_discover singbox
         _sb_show_failure
@@ -2432,8 +2434,9 @@ _sb_recover_interrupted() {
 
 # 更新前: 已知类型的启用实例必须自身有效 否则更新后的健康检查会拿无效端口去等监听 把一次正常的更新误判为失败并回滚
 # 不认识的类型不在这里处理 (更新不会重新生成配置 它们按降级保护规则管理)
-_sb_update_precheck_instances() {
-    local _f _bad _out
+_sb_update_precheck_instances() { # [操作名 默认 更新]
+    local _f _bad _out _verb
+    _verb=${1:-更新}
     _bad=0
     for _f in $(state_list_confs "$(state_instances_dir)"); do
         [ "$(kv_get "$_f" enabled)" = true ] || continue
@@ -2444,7 +2447,7 @@ _sb_update_precheck_instances() {
         fi
     done
     if [ "$_bad" = 1 ]; then
-        apm_err "存在无效的实例文件 (见上), 更新会把它们的端口当作必须监听并误判失败 请先修复或用 sing-box delete 删除后再更新 没有改动任何文件"
+        apm_err "存在无效的实例文件 (见上), ${_verb}会把它们的端口当作必须监听并误判失败 请先修复或用 sing-box delete 删除后再${_verb} 没有改动任何文件"
         return 1
     fi
     return 0
