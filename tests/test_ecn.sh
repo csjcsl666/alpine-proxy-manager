@@ -9,7 +9,7 @@ PM="$T_ROOT/bin/proxy-manager"
 A=$T_TMP/sys
 mk_sysroot "$A" alpine
 mkdir -p "$A/proc/sys/net/ipv4" "$A/run"
-export APM_SYSROOT=$A APM_TUI_ANSI=0
+export APM_SYSROOT="$A" APM_TUI_ANSI=0
 LC_ALL=en_US.UTF-8
 export LC_ALL
 P=$A/proc/sys/net/ipv4/tcp_ecn
@@ -25,7 +25,7 @@ cat "$(dirname "$0")/ss.out"
 exit "$(cat "$(dirname "$0")/ss.rc" 2>/dev/null || echo 0)"
 EOS
 chmod +x "$T_TMP/ss"
-export APM_SS=$T_TMP/ss
+export APM_SS="$T_TMP/ss"
 TAB=$(printf '\t')
 conn() { # 端口 信息词...
     printf '0      0         10.0.0.2:%s     203.0.113.5:443\n' "$1"

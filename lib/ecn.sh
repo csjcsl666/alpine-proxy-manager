@@ -159,6 +159,8 @@ ecn_probe() {
     fi
     if ! _tun=$(_ecn_tun_addrs); then _tun=; ECN_TUN_UNKNOWN=1; fi
     # 每条连接两行: 第一行顶格是地址 (第 3 列本地 第 4 列对端) 第二行以空白开头是 TCP 信息. 单词必须整词相等, ecnseen 不会被当成 ecn
+    # 有意按空白拆分: awk 输出固定的五个整数
+    # shellcheck disable=SC2086,SC2046
     set -- $(printf '%s\n' "$_out" | awk -v tun="$_tun" '
         function host(a) { sub(/:[0-9]+$/, "", a); gsub(/^\[|\]$/, "", a); sub(/^::ffff:/, "", a); sub(/%.*/, "", a); return a }
         BEGIN { n = split(tun, t, " "); for (i = 1; i <= n; i++) T[t[i]] = 1 }
