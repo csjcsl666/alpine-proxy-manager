@@ -172,7 +172,13 @@ _sb_valid_sni() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}
 
 # 支持的协议类型, 内部统一使用规范化的小写名, 不接受别名
 # 每个协议在这里登记 传输层 是否需要 TLS 与凭据规格, 再提供校验与 inbound 生成
-SB_TYPES="anytls hysteria2 tuic shadowsocks"
+SB_TYPES="anytls hysteria2 tuic shadowsocks vless"
+
+# VLESS 只支持一种组合: 原生 TCP 加 REALITY 加 xtls-rprx-vision (D196), 不增加其他传输与 flow
+# REALITY 不使用证书, 握手目标是一个真实的 TLS 1.3 站点, 默认值只是一个可用的取值, 不是推荐, 可用 --handshake-server 指定
+# 握手目标是否可达只在运行时才知道, 添加实例时不联网检查
+SB_VLESS_FLOW="xtls-rprx-vision"
+SB_REALITY_DEFAULT_HS="www.cloudflare.com"
 
 # Shadowsocks 只支持官方当前版本 (1.13.14 与 1.14.2) 都确认可用且值得支持的现代 AEAD 方法
 # 2022 系列要求 base64 编码的固定长度密钥, 传统 AEAD 方法使用普通密码
@@ -197,6 +203,7 @@ _sb_type_prefix() {
         hysteria2) printf 'Hysteria2' ;;
         tuic) printf 'TUIC' ;;
         shadowsocks) printf 'Shadowsocks' ;;
+        vless) printf 'VLESS' ;;
     esac
 }
 
@@ -204,7 +211,7 @@ _sb_type_prefix() {
 # 端口冲突与健康检查对列表里的每个协议分别判断, 纯 TCP 与纯 UDP 的同号端口互不冲突
 _sb_type_protos() {
     case $1 in
-        anytls) printf 'tcp' ;;
+        anytls|vless) printf 'tcp' ;;
         hysteria2|tuic) printf 'udp' ;;
         shadowsocks) printf 'tcp udp' ;;
     esac
@@ -213,7 +220,7 @@ _sb_type_protos() {
 # 写进实例文件与界面的传输层名称
 _sb_type_transport() {
     case $1 in
-        anytls) printf 'tcp' ;;
+        anytls|vless) printf 'tcp' ;;
         hysteria2|tuic) printf 'udp' ;;
         shadowsocks) printf 'tcp+udp' ;;
     esac
@@ -234,6 +241,9 @@ _sb_type_tls() {
         *) return 1 ;;
     esac
 }
+
+# VLESS 使用 REALITY, 没有证书, 它的 TLS 参数是握手目标与密钥对, 不走 _sb_type_tls
+_sb_type_reality() { [ "$1" = vless ]; }
 
 _sb_proto_label() { case $1 in tcp) printf 'TCP' ;; udp) printf 'UDP' ;; esac; }
 
@@ -272,6 +282,104 @@ _sb_tuic_cc_valid() {
 
 # sing-box 的 psk 规则 (沿用 1.0.0 之前 Snell 与 sing-box 共用的校验 Snell 自己的 PSK 规则在 1.0.0 改为官方 12 到 255 字节 与这里无关)
 _sb_valid_psk() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; }
+
+# REALITY 的密钥是 X25519 的 32 字节, 采用无填充的 base64url, 43 个字符, 与官方 generate reality-keypair 的输出一致
+_sb_valid_reality_key() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_-]{43}$'; }
+
+# short id 是 2 到 16 位偶数长度的小写十六进制 (官方文档允许 0 到 8 字节, 空值表示不校验, APM 不使用空值)
+_sb_valid_short_id() { printf '%s' "$1" | grep -Eq '^([0-9a-f]{2}){1,8}$'; }
+
+_sb_gen_short_id() { # 8 字节随机, 16 个十六进制字符
+    local _h
+    _h=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+    _sb_valid_short_id "$_h" || return 1
+    printf '%s' "$_h"
+}
+
+# 握手目标: 主机名或 IPv4 (不接受 IPv6 与带端口的写法, 端口单独设置)
+_sb_valid_hs_host() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$'; }
+
+# 通过已确认为 ELF 的 sing-box 生成 REALITY 密钥对, 成功时输出两行 私钥 与 公钥 (不经过日志, 不写文件)
+_sb_gen_reality_keypair() {
+    local _bin _out _priv _pub
+    _bin=$(core_trusted_binary singbox) || { apm_err "没有已确认的 sing-box 可用于生成 REALITY 密钥"; return 1; }
+    _out=$("$_bin" generate reality-keypair 2>/dev/null) || { apm_err "生成 REALITY 密钥失败"; return 1; }
+    _priv=$(printf '%s\n' "$_out" | sed -n 's/^PrivateKey: //p' | head -n 1)
+    _pub=$(printf '%s\n' "$_out" | sed -n 's/^PublicKey: //p' | head -n 1)
+    if ! { _sb_valid_reality_key "$_priv" && _sb_valid_reality_key "$_pub"; }; then
+        apm_err "sing-box 输出的 REALITY 密钥格式不符合预期"
+        return 1
+    fi
+    printf '%s\n%s\n' "$_priv" "$_pub"
+}
+
+# 用官方 sing-box 离线核对 REALITY 私钥与公钥是否配对, 不自己实现任何密码学 (官方没有推导公钥的命令)
+# 做法: 临时起一个 sing-box (REALITY 服务端 用待核对的私钥 加一个本机 TLS 1.3 握手目标 加一个接收端口),
+#       再用 sing-box tools connect 以待核对的公钥作为客户端发起一次真实的 REALITY 握手, 全部在 127.0.0.1, 几秒钟, 不联网
+# 配对错误时客户端在握手阶段就失败 (x509 certificate signed by unknown authority)
+# 返回 0 配对 1 不配对 2 无法核对 (原因写到标准输出)
+# 额外进程会临时占用内存 (两个 sing-box), 可用内存低于阈值 (默认 96 MiB APM_SB_PAIR_MINAVAIL_KIB 可调) 时不做 返回 2 绝不为了核对把小内存机器逼到 OOM
+_sb_reality_pair_check() { # PRIVATE PUBLIC
+    local _bin _w _a _p1 _p2 _p3 _try _uu _srv _rc _out _need
+    # 仅测试用: 模拟的 Core 不能真的握手, APM_SB_PAIR_FORCE=ok 或 mismatch 直接给出结果 生产环境不设置
+    case ${APM_SB_PAIR_FORCE:-} in ok) return 0 ;; mismatch) return 1 ;; unverified) printf '测试: 不核对'; return 2 ;; esac
+    _bin=$(core_trusted_binary singbox 2>/dev/null) || { printf '没有已确认的 sing-box 可用于核对'; return 2; }
+    _need=${APM_SB_PAIR_MINAVAIL_KIB:-98304}
+    if [ "$_need" -gt 0 ]; then
+        _a=$(awk '/^MemAvailable:/ { print $2; exit }' "$(env_path /proc/meminfo)" 2>/dev/null)
+        [ -n "$_a" ] && [ "$_a" -ge "$_need" ] || { printf '可用内存不足 (需要至少 %s KiB, 当前 %s KiB), 为避免内存压力没有做核对' "$_need" "${_a:-未知}"; return 2; }
+    fi
+    _snell_ensure_staging || { printf '无法创建临时目录'; return 2; }
+    _w=$SNELL_STAGING/pair
+    mkdir -p -- "$_w" && chmod 700 -- "$_w" || { printf '无法创建临时目录'; return 2; }
+    _try=0
+    while [ "$_try" -lt 20 ]; do
+        _p1=$((41000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' \n') % 18000))
+        _p2=$((_p1 + 1))
+        _p3=$((_p1 + 2))
+        if ! _sb_port_busy tcp "$_p1" 127.0.0.1 && ! _sb_port_busy tcp "$_p2" 127.0.0.1 && ! _sb_port_busy tcp "$_p3" 127.0.0.1; then break; fi
+        _try=$((_try + 1))
+    done
+    [ "$_try" -lt 20 ] || { printf '找不到空闲的临时端口'; return 2; }
+    ( umask 077; "$_bin" generate tls-keypair pair.local -m 1 > "$_w/kp.pem" 2>/dev/null ) || { printf '生成临时证书失败'; return 2; }
+    awk '/BEGIN PRIVATE KEY/,/END PRIVATE KEY/' "$_w/kp.pem" > "$_w/t.key"
+    awk '/BEGIN CERTIFICATE/,/END CERTIFICATE/' "$_w/kp.pem" > "$_w/t.crt"
+    _uu=$(_sb_gen_uuid) || { printf '生成临时 UUID 失败'; return 2; }
+    ( umask 077
+      printf '{"log":{"level":"error"},"inbounds":[{"type":"vless","tag":"v","listen":"127.0.0.1","listen_port":%s,"users":[{"uuid":"%s","flow":"xtls-rprx-vision"}],"tls":{"enabled":true,"server_name":"pair.local","reality":{"enabled":true,"handshake":{"server":"127.0.0.1","server_port":%s},"private_key":"%s","short_id":["0123abcd"]}}},{"type":"trojan","tag":"t","listen":"127.0.0.1","listen_port":%s,"users":[{"password":"pairpairpair0000"}],"tls":{"enabled":true,"certificate_path":"%s","key_path":"%s","server_name":"pair.local"}},{"type":"direct","tag":"sink","listen":"127.0.0.1","listen_port":%s}],"outbounds":[{"type":"direct","tag":"direct"},{"type":"vless","tag":"probe","server":"127.0.0.1","server_port":%s,"uuid":"%s","flow":"xtls-rprx-vision","tls":{"enabled":true,"server_name":"pair.local","utls":{"enabled":true,"fingerprint":"chrome"},"reality":{"enabled":true,"public_key":"%s","short_id":"0123abcd"}}}]}\n' \
+          "$_p1" "$_uu" "$_p2" "$1" "$_p2" "$_w/t.crt" "$_w/t.key" "$_p3" "$_p1" "$_uu" "$2" > "$_w/pair.json" ) || { printf '写临时配置失败'; return 2; }
+    "$_bin" run -c "$_w/pair.json" > "$_w/srv.log" 2>&1 &
+    _srv=$!
+    _try=0
+    while [ "$_try" -lt 25 ]; do
+        _sb_port_busy tcp "$_p1" 127.0.0.1 && break
+        kill -0 "$_srv" 2>/dev/null || break
+        sleep 0.2
+        _try=$((_try + 1))
+    done
+    if ! _sb_port_busy tcp "$_p1" 127.0.0.1; then
+        kill "$_srv" 2>/dev/null
+        wait "$_srv" 2>/dev/null
+        rm -rf -- "$_w"
+        printf '临时的 sing-box 没有启动 (%s)' "$(tail -n 1 "$_w/srv.log" 2>/dev/null | cut -c1-120)"
+        return 2
+    fi
+    # 5 秒内握手成功后连接会一直保持, 超时退出码 124 就是配对成功 握手失败会立刻以 1 退出
+    _out=$(timeout 5 "$_bin" tools connect "127.0.0.1:$_p3" -c "$_w/pair.json" -o probe < /dev/null 2>&1)
+    _rc=$?
+    kill "$_srv" 2>/dev/null
+    wait "$_srv" 2>/dev/null
+    rm -rf -- "$_w"
+    case $_rc in
+        124|0) return 0 ;;
+        *)
+            if printf '%s' "$_out" | grep -q 'unknown authority'; then return 1; fi
+            printf '核对没有得到明确结果 (退出码 %s)' "$_rc"
+            return 2
+            ;;
+    esac
+}
+
 # 凭据规格: psk 为 16 到 128 位字母数字或 _ -, b64:N 为 base64 编码的 N 字节密钥
 # 只有 Shadowsocks 的 2022 方法使用 b64, 规格取决于协议与 method, 不同 method 的密钥格式不通用
 _sb_secret_kind() { # TYPE METHOD
@@ -361,6 +469,18 @@ sb_instance_validate() {
                 _sb_tuic_cc_valid "$_v" || { apm_err "$_f: transport.congestion_control 不在允许的取值内 ($SB_TUIC_CC)"; _rc=1; }
             fi
             ;;
+        vless)
+            _sb_valid_uuid "$(kv_get "$_f" credential.uuid)" || { apm_err "$_f: credential.uuid 不是有效的 UUID"; _rc=1; }
+            _sb_valid_reality_key "$(kv_get "$_f" credential.private_key)" || { apm_err "$_f: credential.private_key 无效 (需要 43 个字符的 base64url)"; _rc=1; }
+            _sb_valid_reality_key "$(kv_get "$_f" tls.reality_public_key)" || { apm_err "$_f: tls.reality_public_key 无效 (需要 43 个字符的 base64url)"; _rc=1; }
+            _sb_valid_short_id "$(kv_get "$_f" tls.reality_short_id)" || { apm_err "$_f: tls.reality_short_id 无效 (需要 2 到 16 位偶数长度的小写十六进制)"; _rc=1; }
+            _sb_valid_hs_host "$(kv_get "$_f" tls.handshake_server)" || { apm_err "$_f: tls.handshake_server 无效"; _rc=1; }
+            is_port "$(kv_get "$_f" tls.handshake_port)" || { apm_err "$_f: tls.handshake_port 无效"; _rc=1; }
+            _sb_valid_sni "$(kv_get "$_f" tls.server_name)" || { apm_err "$_f: tls.server_name 无效"; _rc=1; }
+            [ "$(kv_get "$_f" transport.flow)" = "$SB_VLESS_FLOW" ] || { apm_err "$_f: transport.flow 只能是 $SB_VLESS_FLOW"; _rc=1; }
+            [ "$(kv_get "$_f" tls.mode)" = reality ] || { apm_err "$_f: tls.mode 必须是 reality"; _rc=1; }
+            kv_keys "$_f" | grep -qx public.sni && { apm_err "$_f: vless 的客户端 TLS 服务名必须与服务端一致, 不允许 public.sni"; _rc=1; }
+            ;;
         shadowsocks)
             _m=$(kv_get "$_f" credential.method)
             if _sb_ss_method_valid "$_m"; then
@@ -385,6 +505,7 @@ sb_instance_validate() {
 # anytls 与 hysteria2: users 里一个 password, tls 里证书与私钥路径, Hysteria2 的带宽与 masquerade 可选 v1 不配置
 # tuic: users 里 uuid 加 password, 可选 congestion_control, tls
 # shadowsocks: method 与 password 直接在 inbound 上, 同时监听 TCP 与 UDP, 没有 tls
+# vless: users 里 uuid 加 flow, tls 里 REALITY (握手目标 私钥 short_id), 没有证书
 _sb_inbound() { # FILE
     local _t
     _t=$(kv_get "$1" type)
@@ -402,6 +523,12 @@ _sb_inbound() { # FILE
             fi
             printf '      "tls": {\n        "enabled": true,\n        "certificate_path": "%s",\n        "key_path": "%s"\n      }\n    }' \
                 "$(kv_get "$1" tls.certificate_path)" "$(kv_get "$1" tls.key_path)"
+            ;;
+        vless)
+            printf '\n    {\n      "type": "vless",\n      "tag": "%s",\n      "listen": "%s",\n      "listen_port": %s,\n      "users": [\n        {\n          "uuid": "%s",\n          "flow": "%s"\n        }\n      ],\n      "tls": {\n        "enabled": true,\n        "server_name": "%s",\n        "reality": {\n          "enabled": true,\n          "handshake": {\n            "server": "%s",\n            "server_port": %s\n          },\n          "private_key": "%s",\n          "short_id": ["%s"]\n        }\n      }\n    }' \
+                "$(kv_get "$1" id)" "$(kv_get "$1" listen)" "$(kv_get "$1" listen_port)" "$(kv_get "$1" credential.uuid)" "$(kv_get "$1" transport.flow)" \
+                "$(kv_get "$1" tls.server_name)" "$(kv_get "$1" tls.handshake_server)" "$(kv_get "$1" tls.handshake_port)" \
+                "$(kv_get "$1" credential.private_key)" "$(kv_get "$1" tls.reality_short_id)"
             ;;
         shadowsocks)
             printf '\n    {\n      "type": "shadowsocks",\n      "tag": "%s",\n      "listen": "%s",\n      "listen_port": %s,\n      "method": "%s",\n      "password": "%s"\n    }' \
@@ -695,11 +822,33 @@ ${_eff#socks:}" ;; esac
     done
 }
 
+# 降级保护: 实例目录里有本版本不认识的类型 (例如更新的 APM 创建的新协议实例) 时 拒绝一切会重新生成配置的写操作
+# 否则 重新生成的 config.json 会静默丢弃这些入站 实例文件还在 服务却已经不再监听 (旧版本实测 见技术文档仓库)
+# 出路 升级 APM 到认识该类型的版本 或者用 sing-box delete 实例ID 删除这些实例 (删到没有不认识的类型后写操作恢复)
+_sb_unknown_types() { # INSTANCES_DIR  输出 实例ID:类型 每行一个
+    local _f _t
+    for _f in $(state_list_confs "$1"); do
+        _t=$(kv_get "$_f" type)
+        _sb_type_valid "$_t" && continue
+        printf '%s:%s\n' "$(kv_get "$_f" id)" "${_t:-空}"
+    done
+}
+_sb_refuse_unknown_types() { # INSTANCES_DIR
+    local _u
+    _u=$(_sb_unknown_types "$1")
+    [ -z "$_u" ] && return 0
+    apm_err "拒绝写入 sing-box 配置: 存在本版本 ($(apm_version)) 不认识的实例类型, 重新生成配置会静默丢弃它们"
+    printf '%s\n' "$_u" | sed 's/^/  实例 /; s/:/ 类型 /' >&2
+    apm_err "请升级 APM 到认识这些类型的版本, 或用 sing-box delete 实例ID 删除这些实例"
+    return 1
+}
+
 # 由实例目录生成完整的 sing-box 配置到标准输出, 只包含启用的实例, 按实例 ID 排序, 输出稳定
 # 没有任何实例开启目标访问限制且没有任何实例绑定 SOCKS 出口时不输出 route 与额外出站, 配置与没有这些功能时逐字节相同
 # 任何实例的限制或出口绑定无效都整体失败, 绝不退回不限制或 direct
 sb_generate_config() { # INSTANCES_DIR
     local _f _first _rules _obs _exp
+    _sb_refuse_unknown_types "$1" || return 1
     _rules=$(_sb_route_rules "$1") || return 1
     _obs=$(_sb_socks_outbounds "$1") || return 1
     _exp=$(_sbh_experimental "$_obs")
@@ -1172,6 +1321,9 @@ singbox_install() {
     _sb_say "  配置：$SB_CONF (由实例生成, 请用 proxy-manager sing-box add 管理, 不要手工编辑)"
     _sb_say "  日志：$SB_LOG_DIR"
     _sb_say "  添加实例：proxy-manager sing-box add anytls hysteria2 tuic 或 shadowsocks"
+    env_probe_memory 2>/dev/null
+    _a=$(core_singbox_mem_note "${ENV_MEM_LIMIT:-0}")
+    [ -z "$_a" ] || _sb_say "$_a"
     trap - EXIT
     _snell_cleanup
 }
@@ -1187,6 +1339,7 @@ singbox_start() {
         _sb_say "sing-box 已经在运行"
         return 0
     fi
+    _sb_update_precheck_instances 启动 || return 1
     if ! _sb_rc start >/dev/null 2>&1; then
         core_discover singbox
         _sb_show_failure
@@ -1218,6 +1371,7 @@ singbox_restart() {
     _snell_lock || return 4
     trap '_snell_cleanup' EXIT
     _sb_require_managed no || return 4
+    _sb_update_precheck_instances 重启 || return 1
     if ! _sb_rc restart >/dev/null 2>&1; then
         core_discover singbox
         _sb_show_failure
@@ -1401,9 +1555,11 @@ _sb_gen_tls() { # SNI CRT KEY
 #   TLS 协议 (anytls hysteria2 tuic) 另有 [--server-name NAME]
 #   tuic 另有 [--uuid UUID] [--congestion-control cubic|new_reno|bbr]
 #   shadowsocks 另有 [--method METHOD]
+#   vless 另有 [--uuid UUID] [--handshake-server HOST] [--handshake-port N] [--server-name SNI] [--short-id HEX] [--private-key-stdin --public-key KEY]
+#   vless 的私钥默认自动生成, 手动提供时从标准输入读第一行, 必须同时给出对应的公钥
 singbox_add() {
     local _type _name _port _listen _sni _pwmode _pw _dir _id _crt _key _f _was _a _p _prefix _transport
-    local _uuid _cc _method _kind _tls _pr _bad
+    local _uuid _cc _method _kind _tls _pr _bad _hs _hsport _sid _priv _pub _kp _sniset _pair _pair_msg
     _type=${1:-}
     [ -n "$_type" ] || { apm_err "用法: sing-box add $SB_TYPES [选项]"; return 2; }
     shift
@@ -1420,6 +1576,14 @@ singbox_add() {
     _uuid=
     _cc=
     _method=
+    _hs=
+    _hsport=443
+    _sid=
+    _priv=
+    _pub=
+    _sniset=no
+    _pair=
+    _pair_msg=
     [ "$_type" != shadowsocks ] || _method=$SB_SS_DEFAULT_METHOD
     _bad=
     while [ $# -gt 0 ]; do
@@ -1429,17 +1593,36 @@ singbox_add() {
             --listen) [ $# -ge 2 ] || { apm_err "--listen 需要参数"; return 2; }; _listen=$2; shift ;;
             --server-name)
                 [ $# -ge 2 ] || { apm_err "--server-name 需要参数"; return 2; }
-                [ "$_tls" = yes ] || { apm_err "$_type 不使用 TLS, 没有 --server-name"; return 2; }
-                _sni=$2; shift ;;
+                { [ "$_tls" = yes ] || _sb_type_reality "$_type"; } || { apm_err "$_type 不使用 TLS, 没有 --server-name"; return 2; }
+                _sni=$2; _sniset=yes; shift ;;
             --password-stdin) _pwmode=stdin ;;
             --uuid)
                 [ $# -ge 2 ] || { apm_err "--uuid 需要参数"; return 2; }
-                [ "$_type" = tuic ] || { apm_err "只有 tuic 有 --uuid"; return 2; }
+                { [ "$_type" = tuic ] || [ "$_type" = vless ]; } || { apm_err "只有 tuic 与 vless 有 --uuid"; return 2; }
                 _uuid=$2; shift ;;
             --congestion-control)
                 [ $# -ge 2 ] || { apm_err "--congestion-control 需要参数"; return 2; }
                 [ "$_type" = tuic ] || { apm_err "只有 tuic 有 --congestion-control"; return 2; }
                 _cc=$2; shift ;;
+            --handshake-server)
+                [ $# -ge 2 ] || { apm_err "--handshake-server 需要参数"; return 2; }
+                [ "$_type" = vless ] || { apm_err "只有 vless 有 --handshake-server"; return 2; }
+                _hs=$2; shift ;;
+            --handshake-port)
+                [ $# -ge 2 ] || { apm_err "--handshake-port 需要参数"; return 2; }
+                [ "$_type" = vless ] || { apm_err "只有 vless 有 --handshake-port"; return 2; }
+                _hsport=$2; shift ;;
+            --short-id)
+                [ $# -ge 2 ] || { apm_err "--short-id 需要参数"; return 2; }
+                [ "$_type" = vless ] || { apm_err "只有 vless 有 --short-id"; return 2; }
+                _sid=$2; shift ;;
+            --public-key)
+                [ $# -ge 2 ] || { apm_err "--public-key 需要参数"; return 2; }
+                [ "$_type" = vless ] || { apm_err "只有 vless 有 --public-key"; return 2; }
+                _pub=$2; shift ;;
+            --private-key-stdin)
+                [ "$_type" = vless ] || { apm_err "只有 vless 有 --private-key-stdin"; return 2; }
+                _pwmode=stdin ;;
             --method)
                 [ $# -ge 2 ] || { apm_err "--method 需要参数"; return 2; }
                 [ "$_type" = shadowsocks ] || { apm_err "只有 shadowsocks 有 --method"; return 2; }
@@ -1457,7 +1640,27 @@ singbox_add() {
     [ "$_type" != shadowsocks ] || _sb_ss_method_valid "$_method" || { apm_err "method 不在允许的取值内 ($SB_SS_METHODS)"; return 2; }
     _kind=$(_sb_secret_kind "$_type" "$_method")
     _pw=
-    if [ "$_pwmode" = stdin ]; then
+    if [ "$_type" = vless ]; then
+        # REALITY 没有密码, 私钥只能从标准输入给出 (不接受命令行明文), 手动私钥必须同时给出公钥, 否则导出的客户端配置无法工作
+        [ "$_pwmode" != stdin ] || [ -n "$_pub" ] || { apm_err "手动提供私钥时必须同时用 --public-key 给出对应的公钥"; return 2; }
+        [ "$_pwmode" = stdin ] || [ -z "$_pub" ] || { apm_err "--public-key 只能与 --private-key-stdin 一起使用"; return 2; }
+        [ -n "$_hs" ] || _hs=$SB_REALITY_DEFAULT_HS
+        _sb_valid_hs_host "$_hs" || { apm_err "handshake-server 无效: $_hs (需要主机名或 IPv4, 端口用 --handshake-port)"; return 2; }
+        is_port "$_hsport" || { apm_err "handshake-port 无效: $_hsport"; return 2; }
+        [ "$_sniset" = yes ] || _sni=$_hs
+        [ -z "$_sid" ] || _sb_valid_short_id "$_sid" || { apm_err "short-id 无效 (需要 2 到 16 位偶数长度的小写十六进制)"; return 2; }
+        if [ "$_pwmode" = stdin ]; then
+            IFS= read -r _priv || :
+            _sb_valid_reality_key "$_priv" || { apm_err "从标准输入读取的私钥无效 (需要 43 个字符的 base64url)"; return 2; }
+            _sb_valid_reality_key "$_pub" || { apm_err "公钥无效 (需要 43 个字符的 base64url)"; return 2; }
+            _pair_msg=$(_sb_reality_pair_check "$_priv" "$_pub")
+            case $? in
+                0) _pair=ok ;;
+                1) apm_err "私钥与公钥不配对 (用官方 sing-box 做了一次本机 REALITY 握手, 失败), 没有改动任何文件"; return 2 ;;
+                *) _pair=unverified ;;
+            esac
+        fi
+    elif [ "$_pwmode" = stdin ]; then
         IFS= read -r _pw || :
         _sb_valid_secret "$_kind" "$_pw" || { apm_err "从标准输入读取的密码无效 ($(_sb_secret_hint "$_kind"))"; return 2; }
     fi
@@ -1495,8 +1698,18 @@ singbox_add() {
         # 要求多个传输层的协议 (shadowsocks) 任何一个传输层冲突都整体拒绝
         _sb_check_ports "$_dir" "$_type" "$_port" "$_listen" "" yes || return 1
     fi
-    [ "$_pwmode" = stdin ] || _pw=$(_sb_gen_secret "$_kind") || { apm_err "生成密码失败 (/dev/urandom 不可用?)"; return 1; }
-    if [ "$_type" = tuic ] && [ -z "$_uuid" ]; then
+    if [ "$_type" = vless ]; then
+        if [ "$_pwmode" != stdin ]; then
+            _kp=$(_sb_gen_reality_keypair) || return 1
+            _priv=$(printf '%s\n' "$_kp" | sed -n 1p)
+            _pub=$(printf '%s\n' "$_kp" | sed -n 2p)
+            _kp=
+        fi
+        [ -n "$_sid" ] || _sid=$(_sb_gen_short_id) || { apm_err "生成 short id 失败"; return 1; }
+    else
+        [ "$_pwmode" = stdin ] || _pw=$(_sb_gen_secret "$_kind") || { apm_err "生成密码失败 (/dev/urandom 不可用?)"; return 1; }
+    fi
+    if { [ "$_type" = tuic ] || [ "$_type" = vless ]; } && [ -z "$_uuid" ]; then
         _uuid=$(_sb_gen_uuid) || { apm_err "生成 UUID 失败"; return 1; }
     fi
 
@@ -1513,14 +1726,19 @@ singbox_add() {
         printf 'id=%s\nname=%s\ntype=%s\nenabled=true\nlisten=%s\nlisten_port=%s\n' "$_id" "$_id" "$_type" "$_listen" "$_port"
         case $_type in
             tuic) printf 'credential.uuid=%s\n' "$_uuid" ;;
+            vless) printf 'credential.uuid=%s\ncredential.private_key=%s\n' "$_uuid" "$_priv" ;;
             shadowsocks) printf 'credential.method=%s\n' "$_method" ;;
         esac
-        printf 'credential.password=%s\n' "$_pw"
+        [ "$_type" = vless ] || printf 'credential.password=%s\n' "$_pw"
+        if [ "$_type" = vless ]; then
+            printf 'tls.mode=reality\ntls.server_name=%s\ntls.handshake_server=%s\ntls.handshake_port=%s\ntls.reality_public_key=%s\ntls.reality_short_id=%s\n' "$_sni" "$_hs" "$_hsport" "$_pub" "$_sid"
+        fi
         if [ "$_tls" = yes ]; then
             printf 'tls.mode=self-signed\ntls.server_name=%s\ntls.certificate_path=%s\ntls.key_path=%s\n' "$_sni" "$_crt" "$_key"
         fi
         printf 'transport.type=%s\n' "$_transport"
         [ -z "$_cc" ] || printf 'transport.congestion_control=%s\n' "$_cc"
+        [ "$_type" != vless ] || printf 'transport.flow=%s\n' "$SB_VLESS_FLOW"
     ) > "$_f" || { [ -z "$_crt" ] || rm -f -- "$(env_path "$_crt")" "$(env_path "$_key")"; return 1; }
     if ! sb_instance_validate "$_f" >/dev/null 2>&1; then
         [ -z "$_crt" ] || rm -f -- "$(env_path "$_crt")" "$(env_path "$_key")"
@@ -1539,13 +1757,28 @@ singbox_add() {
     _sb_say "已添加实例 $_id"
     if [ "$_tls" = yes ]; then
         _sb_say "  协议：$_type ($_transport), 监听：$_listen 端口 $_port, 证书：自签名 (server-name $_sni)"
+    elif [ "$_type" = vless ]; then
+        _sb_say "  协议：vless ($_transport) REALITY 加 $SB_VLESS_FLOW, 监听：$_listen 端口 $_port, 没有证书"
+        _sb_say "  握手目标：$_hs 端口 $_hsport (是否可达只在运行时才知道, APM 添加时不联网检查), server-name：$_sni"
+        _sb_say "  公钥：$_pub"
+        _sb_say "  short id：$_sid"
     else
         _sb_say "  协议：$_type ($_transport), 监听：$_listen 端口 $_port, 不使用 TLS"
     fi
-    [ "$_type" != tuic ] || _sb_say "  UUID：$_uuid"
+    { [ "$_type" != tuic ] && [ "$_type" != vless ]; } || _sb_say "  UUID：$_uuid"
     [ -z "$_cc" ] || _sb_say "  拥塞控制：$_cc"
     [ "$_type" != shadowsocks ] || _sb_say "  method：$_method"
-    if [ "$_pwmode" = generate ]; then
+    if [ "$_type" = vless ]; then
+        if [ "$_pwmode" = generate ]; then
+            _sb_say "  REALITY 私钥已自动生成并保存在服务端, 不会显示, 客户端只需要公钥"
+        else
+            if [ "$_pair" = ok ]; then
+                _sb_say "  REALITY 私钥：已使用你提供的值, 已用官方 sing-box 做本机握手核对 与公钥配对"
+            else
+                _sb_say "  REALITY 私钥：已使用你提供的值, 没有核对配对 (${_pair_msg:-原因未知}) 配对错误时客户端会无法连接"
+            fi
+        fi
+    elif [ "$_pwmode" = generate ]; then
         _sb_say "  密码：$_pw"
         _sb_say "  这是自动生成的密码, 只在此处显示一次, 之后需要时可用 export 的 secret 操作显式查看, 请自行保存"
     else
@@ -1565,6 +1798,10 @@ singbox_list() {
     printf 'sing-box 实例\n'
     for _f in $(state_list_confs "$(state_instances_dir)"); do
         _any=1
+        if ! _sb_type_valid "$(kv_get "$_f" type)"; then
+            printf '  %s  %s  类型未知, 本版本不管理也不会生成配置 (需要更新的 APM, 或用 sing-box delete 删除)\n' "$(kv_get "$_f" id)" "$(kv_get "$_f" type)"
+            continue
+        fi
         if [ "$(kv_get "$_f" enabled)" = true ]; then
             _st=启用
             _sb_inst_listening "$_f" && _st="启用, 监听中"
@@ -1572,9 +1809,28 @@ singbox_list() {
             _st=禁用
         fi
         printf '  %s  %s  %s  %s 端口 %s  %s\n' "$(kv_get "$_f" id)" "$(kv_get "$_f" type)" "$_st" "$(kv_get "$_f" listen)" "$(kv_get "$_f" listen_port)" \
-            "$(if _sb_type_tls "$(kv_get "$_f" type)"; then printf 'SNI %s' "$(kv_get "$_f" tls.server_name)"; else printf 'method %s' "$(kv_get "$_f" credential.method)"; fi)"
+            "$(if _sb_type_tls "$(kv_get "$_f" type)"; then printf 'SNI %s' "$(kv_get "$_f" tls.server_name)"; elif _sb_type_reality "$(kv_get "$_f" type)"; then printf 'REALITY 握手 %s' "$(kv_get "$_f" tls.handshake_server)"; else printf 'method %s' "$(kv_get "$_f" credential.method)"; fi)"
     done
     [ "$_any" = 1 ] || printf '  (没有实例)\n'
+}
+
+# 配置里没有写 但 sing-box 官方文档明确写出的默认行为 (只列文档原文给出默认的项 没写默认的不猜)
+# 来源 sing-box.sagernet.org configuration/inbound/hysteria2 tuic anytls 2026-11-30 核对
+_sb_show_official_defaults() { # TYPE
+    case $1 in
+        hysteria2)
+            printf '  官方默认 (配置里没有写)：不限速 (up_mbps down_mbps 为空时不限制) 认证失败的客户端收到 404 页面 (没有配置 masquerade) 不启用混淆 (obfs)\n'
+            ;;
+        tuic)
+            printf '  官方默认 (配置里没有写)：认证等待 3s (auth_timeout) 心跳间隔 10s (heartbeat)\n'
+            ;;
+        anytls)
+            printf '  官方默认 (配置里没有写)：使用官方内置的默认 padding scheme\n'
+            ;;
+        vless)
+            printf '  说明：REALITY 握手目标由服务端在运行时连接, 目标不可达时客户端无法完成握手\n'
+            ;;
+    esac
 }
 
 singbox_show() {
@@ -1593,17 +1849,27 @@ singbox_show() {
     if _sb_type_tls "$_t"; then
         printf '  server-name：%s\n' "$(kv_get "$_f" tls.server_name)"
         printf '  TLS：%s (证书 %s)\n' "$(kv_get "$_f" tls.mode)" "$(kv_get "$_f" tls.certificate_path)"
+    elif _sb_type_reality "$_t"; then
+        printf '  TLS：REALITY (没有证书)\n'
+        printf '  server-name：%s\n' "$(kv_get "$_f" tls.server_name)"
+        printf '  握手目标：%s 端口 %s\n' "$(kv_get "$_f" tls.handshake_server)" "$(kv_get "$_f" tls.handshake_port)"
+        printf '  flow：%s\n' "$(kv_get "$_f" transport.flow)"
+        printf '  公钥：%s\n' "$(kv_get "$_f" tls.reality_public_key)"
+        printf '  short id：%s\n' "$(kv_get "$_f" tls.reality_short_id)"
+        printf '  REALITY 私钥：%s\n' "$([ -n "$(kv_get "$_f" credential.private_key)" ] && echo 已配置 || echo 未配置)"
     else
         printf '  TLS：不使用\n'
     fi
     # UUID 是用户标识不是密钥, 可以显示, 密码与密钥一律只显示已配置
-    [ "$_t" != tuic ] || printf '  UUID：%s\n' "$(kv_get "$_f" credential.uuid)"
+    { [ "$_t" != tuic ] && [ "$_t" != vless ]; } || printf '  UUID：%s\n' "$(kv_get "$_f" credential.uuid)"
     if [ "$_t" = tuic ]; then
         _p=$(kv_get "$_f" transport.congestion_control)
         printf '  拥塞控制：%s\n' "${_p:-默认 (cubic)}"
     fi
     [ "$_t" != shadowsocks ] || printf '  method：%s\n' "$(kv_get "$_f" credential.method)"
-    if [ -n "$(kv_get "$_f" credential.password)" ]; then
+    if [ "$_t" = vless ]; then
+        :
+    elif [ -n "$(kv_get "$_f" credential.password)" ]; then
         printf '  密码：已配置\n'
     else
         printf '  密码：未配置\n'
@@ -1615,6 +1881,7 @@ singbox_show() {
             printf '  内部 %s Listener：未监听\n' "$(_sb_proto_label "$_p")"
         fi
     done
+    _sb_show_official_defaults "$_t"
     _sb_policy_show "$_f"
     _sb_egress_show "$_f"
     printf '  说明：这是容器或系统内部的监听状态, 公网可达性 (NAT 与防火墙) 没有验证\n'
@@ -1626,7 +1893,7 @@ singbox_show() {
 #   password 与 method 的密钥参数 --stdin 或 --generate, 密钥格式取决于协议与 method
 singbox_change() {
     local _id _action _dir _f _was _key _val _crt _key_path _old_crt _old_key _bk _p _t
-    local _secmode _method _kind _newm _cur _curkind _ok
+    local _secmode _method _kind _newm _cur _curkind _ok _hsp _kp
     _id=${1:-}
     _action=${2:-}
     if [ -z "$_id" ] || [ -z "$_action" ]; then
@@ -1646,6 +1913,28 @@ singbox_change() {
             port) _val=${1:-}; _snell_valid_port "$_val" || { apm_err "端口无效 (需要 1025 到 65535)"; return 2; } ;;
             listen) _val=${1:-}; is_listen_addr "$_val" || { apm_err "listen 无效"; return 2; } ;;
             server-name) _val=${1:-}; _sb_valid_sni "$_val" || { apm_err "server-name 无效"; return 2; } ;;
+            handshake-server) _val=${1:-}; _sb_valid_hs_host "$_val" || { apm_err "handshake-server 无效 (主机名或 IPv4)"; return 2; }
+                _hsp=${2:-}
+                if [ -n "$_hsp" ]; then is_port "$_hsp" || { apm_err "handshake 端口无效"; return 2; }; fi ;;
+            short-id)
+                _val=${1:-}
+                if [ "$_val" = --generate ]; then _val=$(_sb_gen_short_id) || { apm_err "生成 short id 失败"; return 1; }; fi
+                _sb_valid_short_id "$_val" || { apm_err "short-id 无效 (需要 2 到 16 位偶数长度的小写十六进制, 或 --generate)"; return 2; } ;;
+            reality-key)
+                case ${1:-} in
+                    --generate) _secmode=generate ;;
+                    --stdin)
+                        _secmode=stdin
+                        _val=${2:-}
+                        _sb_valid_reality_key "$_val" || { apm_err "reality-key --stdin 之后需要给出对应的公钥 (43 个字符的 base64url), 私钥从标准输入读取"; return 2; }
+                        IFS= read -r _newm || :
+                        _sb_valid_reality_key "$_newm" || { apm_err "从标准输入读取的私钥无效 (需要 43 个字符的 base64url)"; return 2; }
+                        _pair_msg=$(_sb_reality_pair_check "$_newm" "$_val")
+                        case $? in
+                            1) apm_err "私钥与公钥不配对 (用官方 sing-box 做了一次本机 REALITY 握手, 失败), 没有改动任何文件"; return 2 ;;
+                        esac ;;
+                    *) apm_err "用法: set ID reality-key --generate | --stdin 公钥"; return 2 ;;
+                esac ;;
             congestion-control) _val=${1:-}; _sb_tuic_cc_valid "$_val" || { apm_err "congestion-control 无效 (允许 $SB_TUIC_CC)"; return 2; } ;;
             uuid)
                 _val=${1:-}
@@ -1672,7 +1961,7 @@ singbox_change() {
                     *) apm_err "method 之后只接受 --stdin 或 --generate 来同时更换密钥"; return 2 ;;
                 esac
                 ;;
-            *) apm_err "不支持的键: $_key (支持 port listen server-name password uuid congestion-control method)"; return 2 ;;
+            *) apm_err "不支持的键: $_key (支持 port listen server-name password uuid congestion-control method handshake-server short-id reality-key)"; return 2 ;;
         esac
     fi
     case $_action in enable|disable|delete|set) ;; *) apm_err "未知操作: $_action"; return 2 ;; esac
@@ -1698,8 +1987,11 @@ singbox_change() {
     # 键与协议的匹配
     if [ "$_action" = set ]; then
         case $_key in
-            server-name) _sb_type_tls "$_t" || { apm_err "$_t 不使用 TLS, 没有 server-name"; return 2; } ;;
-            uuid|congestion-control) [ "$_t" = tuic ] || { apm_err "只有 tuic 有 $_key"; return 2; } ;;
+            server-name) { _sb_type_tls "$_t" || _sb_type_reality "$_t"; } || { apm_err "$_t 不使用 TLS, 没有 server-name"; return 2; } ;;
+            uuid) { [ "$_t" = tuic ] || [ "$_t" = vless ]; } || { apm_err "只有 tuic 与 vless 有 uuid"; return 2; } ;;
+            congestion-control) [ "$_t" = tuic ] || { apm_err "只有 tuic 有 $_key"; return 2; } ;;
+            handshake-server|short-id|reality-key) [ "$_t" = vless ] || { apm_err "只有 vless 有 $_key"; return 2; } ;;
+            password) [ "$_t" != vless ] || { apm_err "vless 没有密码, REALITY 私钥请用 reality-key"; return 2; } ;;
             method) [ "$_t" = shadowsocks ] || { apm_err "只有 shadowsocks 有 method"; return 2; } ;;
         esac
     fi
@@ -1749,7 +2041,30 @@ singbox_change() {
                     _sb_inst_set "$_f" credential.method "$_val"
                     [ "$_secmode" = "" ] || _sb_inst_set "$_f" credential.password "$_cur"
                     ;;
+                handshake-server)
+                    _sb_inst_set "$_f" tls.handshake_server "$_val"
+                    [ -z "$_hsp" ] || _sb_inst_set "$_f" tls.handshake_port "$_hsp"
+                    # 握手目标变化时 server-name 默认跟随, 与 add 一致, 需要不同值再用 server-name 单独设置
+                    _sb_inst_set "$_f" tls.server_name "$_val"
+                    ;;
+                short-id) _sb_inst_set "$_f" tls.reality_short_id "$_val" ;;
+                reality-key)
+                    if [ "$_secmode" = generate ]; then
+                        _kp=$(_sb_gen_reality_keypair) || return 1
+                        _sb_inst_set "$_f" credential.private_key "$(printf '%s\n' "$_kp" | sed -n 1p)"
+                        _sb_inst_set "$_f" tls.reality_public_key "$(printf '%s\n' "$_kp" | sed -n 2p)"
+                        GENERATED_PW=$(printf '%s\n' "$_kp" | sed -n 2p)
+                        _kp=
+                    else
+                        _sb_inst_set "$_f" credential.private_key "$_newm"
+                        _sb_inst_set "$_f" tls.reality_public_key "$_val"
+                    fi
+                    ;;
                 server-name)
+                    if _sb_type_reality "$_t"; then
+                        _sb_inst_set "$_f" tls.server_name "$_val"
+                        _crt=
+                    else
                     # 更换证书: 先把旧证书放到 staging, 失败时放回
                     _bk=$SNELL_STAGING/oldtls
                     mkdir -p -- "$_bk"
@@ -1762,6 +2077,7 @@ singbox_change() {
                     _sb_inst_set "$_f" tls.server_name "$_val"
                     _old_crt=$_bk/crt
                     _old_key=$_bk/key
+                    fi
                     ;;
             esac
             ;;
@@ -1810,6 +2126,11 @@ singbox_change() {
                 uuid)
                     _sb_say "实例 $_id 的 uuid 已更新为 $_val"
                     ;;
+                reality-key)
+                    _sb_say "实例 $_id 的 REALITY 密钥对已更新, 旧公钥的客户端会立即无法连接"
+                    [ -z "$GENERATED_PW" ] || _sb_say "  新公钥：$GENERATED_PW"
+                    ;;
+                handshake-server|short-id|server-name) _sb_say "实例 $_id 的 $_key 已更新为 $_val, 客户端导出的配置需要重新获取" ;;
                 *) _sb_say "实例 $_id 的 $_key 已更新为 $_val" ;;
             esac
             ;;
@@ -2288,6 +2609,125 @@ singbox_egress() {
     fi
 }
 
+# ---- update 辅助 ----
+
+# 版本比较: A 严格低于 B 时返回 0, 只比较数字段 (v1.13.14 与 1.13.14 等价)
+_sb_ver_lt() {
+    awk -v a="${1#v}" -v b="${2#v}" 'BEGIN {
+        na = split(a, x, /[^0-9]+/); nb = split(b, y, /[^0-9]+/)
+        n = na > nb ? na : nb
+        for (i = 1; i <= n; i++) {
+            p = x[i] + 0; q = y[i] + 0
+            if (p < q) exit 0
+            if (p > q) exit 1
+        }
+        exit 1 }'
+}
+
+# 新二进制拒绝当前合并配置时, 逐个实例单独检查, 指出是哪个实例的问题
+# 只做诊断, 不改任何配置 候选配置写在 staging 里
+_sb_diagnose_instances() { # NEWBIN
+    local _f _id _d _c _bad _out
+    _bad=0
+    for _f in $(state_list_confs "$(state_instances_dir)"); do
+        [ "$(kv_get "$_f" enabled)" = true ] || continue
+        _sb_type_valid "$(kv_get "$_f" type)" || continue
+        _id=$(basename "$_f" .conf)
+        _d=$SNELL_STAGING/diag-$_id
+        mkdir -p -- "$_d" || continue
+        cp -- "$_f" "$_d/" || continue
+        _c=$_d/config.json
+        sb_generate_config "$_d" > "$_c" 2>/dev/null || continue
+        if ! _out=$("$1" check -c "$_c" 2>&1); then
+            _bad=1
+            apm_err "实例 $_id (类型 $(kv_get "$_f" type)) 单独检查失败:"
+            printf '%s\n' "$_out" | head -n 3 | sed 's/^/    /' >&2
+        fi
+    done
+    [ "$_bad" = 1 ] || apm_err "每个实例单独检查都通过, 问题出在合并后的全局配置 (例如端口冲突或出站引用)"
+    return 0
+}
+
+# 上次更新被强杀 (断电 SIGKILL) 后的恢复
+# 更新流程是 旧二进制 -> .old 新二进制 -> 正式路径 验证通过后才更新元数据 并删除 .old
+# 所以元数据记录的版本永远是最后一个已验证的版本, 以它为准:
+#   正式路径的二进制自报版本等于元数据 -> .old 是残留 删除
+#   不等 (缺失 损坏 或是未验证的新版本) 且 .old 自报版本等于元数据 -> 用 .old 恢复
+#   两者都对不上 -> 不处理 拒绝并说明
+_sb_recover_interrupted() {
+    local _bin _old _meta _want _cur _oldv _was
+    _bin=$(env_path "$SB_BIN")
+    _old=$_bin.old
+    [ -e "$_old" ] || [ -L "$_old" ] || return 0
+    _meta=$(core_meta_file singbox)
+    # 只处理有 Manager 元数据证明归属的部署, 其余交给后面的归属检查拒绝
+    [ "$(kv_get "$_meta" managed)" = true ] && [ "$(kv_get "$_meta" core)" = singbox ] || return 0
+    _want=$(kv_get "$_meta" reported_version)
+    if [ -z "$_want" ] || [ -L "$_old" ]; then
+        apm_err "发现 $SB_BIN.old 但元数据没有可信的版本记录, 无法判断是否为中断的更新, 拒绝继续 请人工确认后处理该文件"
+        return 1
+    fi
+    _cur=
+    if [ -f "$_bin" ] && [ "$(core_file_kind "$_bin")" = elf ]; then
+        _cur=$(_core_timeout "$_bin" version 2>&1 | sed -n 's/^sing-box version \([^ ]*\).*/\1/p' | head -n 1)
+    fi
+    if [ "$_cur" = "$_want" ]; then
+        rm -f -- "$_old"
+        _sb_say "清理了上次更新遗留的 $SB_BIN.old (当前二进制与元数据一致)"
+        return 0
+    fi
+    _oldv=
+    if [ "$(core_file_kind "$_old")" = elf ]; then
+        _oldv=$(_core_timeout "$_old" version 2>&1 | sed -n 's/^sing-box version \([^ ]*\).*/\1/p' | head -n 1)
+    fi
+    if [ "$_oldv" != "$_want" ]; then
+        apm_err "发现 $SB_BIN.old 但它的版本 (${_oldv:-无法执行}) 与元数据记录的 $_want 不一致, 无法安全恢复, 拒绝继续 两个文件都没有被改动"
+        return 1
+    fi
+    _sb_say "检测到上次更新被中断 (当前二进制自报 ${_cur:-无} 与元数据 $_want 不一致), 用 $SB_BIN.old 恢复"
+    core_discover singbox
+    _was=$CF_SERVICE_STATE
+    if [ "$_was" = started ]; then
+        { _sb_rc stop >/dev/null 2>&1 && _sb_wait_stopped; } || { apm_err "停止 sing-box 失败, 恢复已中止, 没有改动任何文件"; return 1; }
+    fi
+    if ! mv -f -- "$_old" "$_bin"; then
+        apm_err "恢复 $SB_BIN 失败, 备份仍在 $_old"
+        return 1
+    fi
+    if [ "$_was" = started ]; then
+        if _sb_rc start >/dev/null 2>&1 && _sb_wait_healthy; then
+            _sb_say "已恢复到 $_want 并重新运行"
+        else
+            apm_err "已恢复二进制到 $_want 但服务没有进入健康状态, 请查看日志"
+            return 1
+        fi
+    else
+        _sb_say "已恢复到 $_want (更新前未在运行 不启动)"
+    fi
+    return 0
+}
+
+# 更新前: 已知类型的启用实例必须自身有效 否则更新后的健康检查会拿无效端口去等监听 把一次正常的更新误判为失败并回滚
+# 不认识的类型不在这里处理 (更新不会重新生成配置 它们按降级保护规则管理)
+_sb_update_precheck_instances() { # [操作名 默认 更新]
+    local _f _bad _out _verb
+    _verb=${1:-更新}
+    _bad=0
+    for _f in $(state_list_confs "$(state_instances_dir)"); do
+        [ "$(kv_get "$_f" enabled)" = true ] || continue
+        _sb_type_valid "$(kv_get "$_f" type)" || continue
+        if ! _out=$(sb_instance_validate "$_f" 2>&1); then
+            _bad=1
+            printf '%s\n' "$_out" | sed 's/^/  /' >&2
+        fi
+    done
+    if [ "$_bad" = 1 ]; then
+        apm_err "存在无效的实例文件 (见上), ${_verb}会把它们的端口当作必须监听并误判失败 请先修复或用 sing-box delete 删除后再${_verb} 没有改动任何文件"
+        return 1
+    fi
+    return 0
+}
+
 # ---- update ----
 
 singbox_update() {
@@ -2307,10 +2747,15 @@ singbox_update() {
     _snell_need_root || return 4
     _snell_lock || return 4
     trap '_snell_cleanup' EXIT
+    _sb_recover_interrupted || return 1
     _sb_require_managed yes || return 4
+    _sb_update_precheck_instances || return 1
     _cur_exact=$CF_VERSION_EXACT
     _sb_say "当前 release：$_cur_exact (二进制自报 ${CF_VERSION_REPORTED:-未知})"
     _sb_say "目标 release：$_tag"
+    if [ "$_cur_exact" != "$_tag" ] && [ -n "$_cur_exact" ] && _sb_ver_lt "$_tag" "$_cur_exact"; then
+        _sb_say "这是降级 ($_cur_exact -> $_tag): 先用目标二进制检查当前配置 不兼容会拒绝 通过后才替换 旧二进制保留到验证完成"
+    fi
     if [ "$_cur_exact" = "$_tag" ] && [ "$_force" = 0 ] && [ "$CF_STATE" != broken ]; then
         _sb_say "已经是目标版本, 无需更新 (--force 可强制重装二进制)"
         return 0
@@ -2322,7 +2767,8 @@ singbox_update() {
     _sb_say "用新二进制检查当前配置"
     if ! "$SB_NEW_BIN" check -c "$(env_path "$SB_CONF")" >/dev/null 2>&1; then
         "$SB_NEW_BIN" check -c "$(env_path "$SB_CONF")" 2>&1 | sed 's/^/    /' >&2
-        apm_err "新版本 $_tag 无法通过当前配置的 sing-box check, 拒绝升级, 现有版本未改动"
+        _sb_diagnose_instances "$SB_NEW_BIN"
+        apm_err "目标版本 $_tag 无法通过当前配置的 sing-box check, 拒绝更新, 现有版本与配置未改动"
         return 1
     fi
     _bin=$(env_path "$SB_BIN")
@@ -2453,6 +2899,51 @@ singbox_uninstall() {
     fi
 }
 
+# 运行配置与实例不一致的检测 (只读): 启用的已知类型实例在 config.json 里没有对应的入站
+# 典型成因 旧版 APM 不认识 vless 实例 降级后重新生成配置时静默丢弃了它 (实例文件还在) 或者配置被手工改过
+# 输出每行一个实例 ID, 没有不一致则无输出
+_sb_config_drift() {
+    local _f _cfg
+    _cfg=$(env_path "$SB_CONF")
+    [ -r "$_cfg" ] || return 0
+    for _f in $(state_list_confs "$(state_instances_dir)"); do
+        [ "$(kv_get "$_f" enabled)" = true ] || continue
+        _sb_type_valid "$(kv_get "$_f" type)" || continue
+        grep -q "\"tag\": \"$(kv_get "$_f" id)\"" "$_cfg" || kv_get "$_f" id
+    done
+}
+
+# sing-box sync: 用现有实例重新生成运行配置 走与其他修改相同的事务 (官方 check 备份 原子替换 运行中重启并验证 失败恢复)
+# 不修改任何实例文件 配置已经与实例一致时什么也不做
+singbox_sync() {
+    local _dir _was _drift _tmp
+    [ $# -eq 0 ] || { apm_err "sync 不需要参数"; return 2; }
+    _snell_need_root || return 4
+    _snell_lock || return 4
+    trap '_snell_cleanup' EXIT
+    _sb_require_managed no || return 4
+    _was=$CF_STATE
+    _snell_ensure_staging || return 1
+    _dir=$(_sb_propose_dir) || return 1
+    _sb_refuse_unknown_types "$_dir" || return 1
+    _drift=$(_sb_config_drift)
+    _tmp=$SNELL_STAGING/sync.json
+    sb_generate_config "$_dir" > "$_tmp" || { apm_err "无法由实例生成配置"; return 1; }
+    if [ -z "$_drift" ] && cmp -s "$_tmp" "$(env_path "$SB_CONF")"; then
+        _sb_say "运行配置已经与实例一致, 没有改动"
+        return 0
+    fi
+    [ -z "$_drift" ] || _sb_say "运行配置里缺少这些已启用的实例: $(printf '%s' "$_drift" | tr '\n' ' ')"
+    _sb_commit_instances "$_dir" "$_was" || return 1
+    _sb_finish "$_dir" "$_was" || return 1
+    _sb_say "已由实例重新生成运行配置"
+    if [ "$_was" = running ]; then
+        _sb_say "sing-box 已重启并验证"
+    else
+        _sb_say "sing-box 当前未运行, 配置已写入, 下次启动生效"
+    fi
+}
+
 # ---- CLI ----
 
 singbox_cli() {
@@ -2468,6 +2959,7 @@ singbox_cli() {
         stop) singbox_stop ;;
         restart) singbox_restart ;;
         check) singbox_check ;;
+        sync) singbox_sync "$@" ;;
         update) singbox_update "$@" ;;
         uninstall) singbox_uninstall "$@" ;;
         add) singbox_add "$@" ;;

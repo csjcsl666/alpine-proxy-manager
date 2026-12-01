@@ -197,7 +197,7 @@ sleep 1
 assert_eq "24 行: 退出后没有残留进程" 0 "$(gone)"
 assert_fail "24 行: 会话已结束" tmux has-session -t "$TS"
 
-# --- 24 行 非 root: 多一行警告, 无效输入后再多一行提示, 仍然放得下 ---
+# --- 24 行 非 root: 多一行警告, 无效输入后再多一行提示 (主菜单多了资源管理一项后 这时放不下 刷新自动停用 只显示不刷新) ---
 start 24 APM_EUID=1000
 assert_contains "非 root 24 行: 有警告" "$(cap)" "当前不是 root"
 setmem 30
@@ -207,7 +207,7 @@ assert_contains "非 root 24 行: 无效输入提示" "$(cap)" "输入无效，�
 assert_contains "非 root 24 行: 提示符完整可见" "$(cap)" "请选择："
 setmem 31
 sleep 3.5
-assert_eq "非 root 24 行: 无效输入后仍刷新" "内存：31 / 128 MiB" "$(memrow)"
+assert_not_contains "非 root 24 行: 无效输入后放不下 不刷新 (不会写错行)" "$(cap)" "内存：31 / 128 MiB"
 tmux send-keys -t "$TS" 0 Enter
 sleep 1
 cleanup_tmux

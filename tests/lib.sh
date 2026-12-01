@@ -5,6 +5,9 @@
 T_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APM_HOME=$T_ROOT
 export APM_HOME
+# 资源管理的首次自动检测会改系统设置 测试默认关闭 需要它的测试自己设为 1
+APM_RESOURCE_AUTO=0
+export APM_RESOURCE_AUTO
 T_PASS=0
 T_FAIL=0
 T_TMP=$(mktemp -d)
@@ -322,7 +325,7 @@ ports_of() { # 输出 "协议 端口" 每行一个
         sing-box)
             # 输出 协议 端口 地址十六进制, 具体 IPv4 地址按 /proc/net 的小端写法, 通配地址为 00000000
             awk '
-                /"type": *"(anytls|hysteria2|tuic|shadowsocks)"/ { t = ($0 ~ /anytls/) ? "tcp" : (($0 ~ /shadowsocks/) ? "both" : "udp"); h = "00000000"; next }
+                /"type": *"(anytls|vless|hysteria2|tuic|shadowsocks)"/ { t = ($0 ~ /anytls|vless/) ? "tcp" : (($0 ~ /shadowsocks/) ? "both" : "udp"); h = "00000000"; next }
                 /"listen":/ && t != "" {
                     a = $0; sub(/.*"listen": *"/, "", a); sub(/".*/, "", a)
                     if (split(a, o, ".") == 4) h = sprintf("%02X%02X%02X%02X", o[4], o[3], o[2], o[1])
@@ -663,11 +666,31 @@ case \$1 in
             [ -f "\${APM_SYSROOT:-}\$p" ] || { echo "FATAL read certificate: open \$p: no such file or directory" >&2; exit 1; }
         done
         [ ! -e "\$K/check_fail" ] || exit 1
+        # 旋钮 check_reject_text: 配置里含该文本时拒绝, 用来让某一个实例单独触发新版本的不兼容
+        # 文件有多行时 每一行文本都出现在配置里才拒绝 (用来模拟只有合并后才出现的全局冲突)
+        if [ -s "\$K/check_reject_text" ]; then
+            hit=1
+            while IFS= read -r t || [ -n "\$t" ]; do grep -qF "\$t" "\$f" || hit=0; done < "\$K/check_reject_text"
+            [ "\$hit" = 0 ] || { echo "FATAL decode config: unknown field in \$(head -n 1 "\$K/check_reject_text")" >&2; exit 1; }
+        fi
         [ ! -s "\$K/check_reject_version" ] || [ "\$(cat "\$K/check_reject_version")" != "\$V" ] || { echo "FATAL decode config: unknown field" >&2; exit 1; }
         exit 0
         ;;
+    tools)
+        # tools connect: 旋钮 tcp_fail 时立即失败, 否则像真的一样保持连接直到被超时终止 (退出码 124 由 timeout 给出)
+        [ ! -e "\$K/tcp_fail" ] || { echo "FATAL dial tcp: connection refused" >&2; exit 1; }
+        exec sleep 30
+        ;;
     generate)
         [ ! -e "\$K/gen_fail" ] || exit 1
+        # reality-keypair: 与官方一致的两行输出, 43 个字符的 base64url, 每次随机 (私钥与公钥在模拟里不配对, 只用于格式与流程测试)
+        if [ "\$2" = reality-keypair ]; then
+            [ ! -e "\$K/gen_fail" ] || exit 1
+            pk=\$(head -c 32 /dev/urandom | base64 | tr -d '\\n=' | tr '+/' '-_')
+            pb=\$(head -c 32 /dev/urandom | base64 | tr -d '\\n=' | tr '+/' '-_')
+            printf 'PrivateKey: %s\\nPublicKey: %s\\n' "\$pk" "\$pb"
+            exit 0
+        fi
         # APM_FAKE_REAL_CERT=1 且宿主机有 openssl 时生成真实证书 (CN 与 DNS SAN 都是该名称, 与官方 sing-box generate tls-keypair 一致), 用来测试证书解析与 SNI
         if [ -n "\${APM_FAKE_REAL_CERT:-}" ] && command -v openssl >/dev/null 2>&1; then
             d=\$(mktemp -d)

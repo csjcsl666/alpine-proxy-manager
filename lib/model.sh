@@ -104,7 +104,7 @@ is_display_name() {
 #   public.sni               可选, 用户明确指定的客户端 TLS 服务名, 只用于客户端导出, 不改证书与服务端配置, 见 client.sh
 # 未列出的前缀一律拒绝, 避免拼写错误被静默忽略
 
-INSTANCE_TYPES="snell anytls hysteria2 tuic shadowsocks"
+INSTANCE_TYPES="snell anytls hysteria2 tuic shadowsocks vless"
 
 instance_valid_type() {
     local _t

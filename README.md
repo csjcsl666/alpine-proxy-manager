@@ -3,19 +3,19 @@
 面向 Alpine Linux 低内存 VPS 的轻量 Snell 与 sing-box 统一管理器
 
 - 一条命令安装 中文为主的统一 TUI 管理界面 SSH 登录后输入短命令 `apm` 即可进入 完整的命令行
-- 管理 Snell 与 sing-box 两个 Core 的安装 更新 启停 卸载 并在 sing-box 上管理 AnyTLS Hysteria2 TUIC Shadowsocks 四种协议实例
-- 目标访问限制 SOCKS 出口 客户端连接地址 客户端配置 都按实例配置 四种协议共用同一套命令
+- 管理 Snell 与 sing-box 两个 Core 的安装 更新 启停 卸载 并在 sing-box 上管理 AnyTLS Hysteria2 TUIC Shadowsocks 与 VLESS (REALITY 加 Vision) 五种协议实例
+- 目标访问限制 SOCKS 出口 客户端连接地址 客户端配置 都按实例配置 五种协议共用同一套命令
 - 只管理自己安装的东西 其他方式部署的 Snell 与 sing-box 只读识别 绝不修改
 - 纯 POSIX sh 与 BusyBox 工具 没有常驻的管理进程 没有额外 runtime
 
-VLESS Reality 与 Trojan 不在支持计划内
+VLESS 只支持 TCP 加 REALITY 加 xtls-rprx-vision 这一种组合 不支持 WebSocket gRPC XHTTP 等其他传输 Trojan 与 VMess 不在支持计划内
 
 ## 支持范围
 
 - 系统 仅 Alpine Linux 与 OpenRC 不支持 systemd 与其他发行版 自动测试在 Alpine 3.21 3.22 3.24 上运行 真实 VPS 验证过 3.21 其他版本没有验证
 - 架构 x86_64 已在真实 VPS 验证 sing-box 与 Snell 的官方二进制也提供 aarch64 构建 但没有在真机验证
 - Core Snell 与 sing-box 各自独立 可以只装一个 也可以都装 sing-box 默认 `v1.13.14` 同时测试了 `v1.14.2` Snell 默认 `v6.0.0` 正式版 (与此前的 `v6.0.0rc2` 是同一个二进制 哈希相同)
-- 协议 AnyTLS Hysteria2 TUIC Shadowsocks
+- 协议 AnyTLS Hysteria2 TUIC Shadowsocks VLESS (仅 TCP 加 REALITY 加 Vision)
 - 需要 root Alpine 小 VPS 通常没有 sudo 本项目不会自动提权
 
 ## 安装
@@ -307,21 +307,30 @@ proxy-manager sing-box uninstall [--purge]
 ### 协议实例
 
 ```sh
-proxy-manager sing-box add anytls|hysteria2|tuic|shadowsocks [--name ID] [--port 端口 | --listen 地址] [--password-stdin]
+proxy-manager sing-box add anytls|hysteria2|tuic|shadowsocks|vless [--name ID] [--port 端口 | --listen 地址] [--password-stdin]
 proxy-manager sing-box add anytls|hysteria2|tuic [--server-name 名称]
 proxy-manager sing-box add tuic [--uuid UUID] [--congestion-control cubic|new_reno|bbr]
 proxy-manager sing-box add shadowsocks [--method 方法]
+proxy-manager sing-box add vless [--handshake-server 域名] [--handshake-port 端口] [--server-name 名称] [--short-id 十六进制] [--uuid UUID]
+proxy-manager sing-box add vless --private-key-stdin --public-key 公钥     # 手动提供 REALITY 私钥 私钥从标准输入读取
 proxy-manager sing-box list | show ID
+proxy-manager sing-box sync                      # 用现有实例重新生成运行配置 实例与配置不一致时使用
 proxy-manager sing-box enable ID | disable ID | delete ID
 proxy-manager sing-box set ID port|listen|server-name|congestion-control 值
 proxy-manager sing-box set ID uuid UUID | --generate
 proxy-manager sing-box set ID password --stdin | --generate
 proxy-manager sing-box set ID method 方法 [--stdin | --generate]
+proxy-manager sing-box set ID handshake-server 域名 [端口] | short-id 十六进制|--generate | reality-key --generate|--stdin 公钥     # 仅 vless
 ```
 
 - 实例以 ID 命名 例如 AnyTLS-01 AnyTLS-02 Hysteria2-01 每个实例有自己的端口与凭据
 - 端口冲突按 协议 地址 端口 判断 AnyTLS 使用 TCP Hysteria2 与 TUIC 使用 UDP Shadowsocks 同时使用 TCP 与 UDP 任何一个传输层冲突都会整体拒绝
 - TUIC 的凭据是 UUID 加密码 Shadowsocks 的凭据是 method 加密钥 默认 `2022-blake3-aes-128-gcm` 可选 2022-blake3-aes-256-gcm 2022-blake3-chacha20-poly1305 aes-128-gcm aes-256-gcm chacha20-ietf-poly1305 2022 系列要求 base64 编码的 16 或 32 字节密钥
+- VLESS 只有一种组合 原生 TCP 加 REALITY 加 `xtls-rprx-vision` 没有证书 凭据是 UUID 加 REALITY 密钥对 加 short id 私钥自动生成 只保存在服务端的实例文件与运行配置里 任何显示与导出都不包含私钥 手动提供时私钥只能从标准输入读取 并必须同时给出公钥 APM 无法离线核对两者是否配对
+- VLESS 的握手目标是服务端运行时连接的一个真实 TLS 1.3 站点 默认 `www.cloudflare.com` 只是一个可用的默认值 不是推荐 可用 `--handshake-server` 指定 添加时不联网检查 目标不可达时新的客户端无法完成握手 已建立的连接不受影响 客户端的 TLS 服务名必须与服务端一致 所以 VLESS 不支持单独设置客户端 SNI
+- 手动提供 VLESS 私钥时 APM 用官方 sing-box 在本机做一次真实 REALITY 握手来核对私钥与公钥是否配对 (官方没有推导公钥的命令 APM 不自己实现密码学) 不配对直接拒绝 可用内存低于 96 MiB 时不做核对 以免给小内存机器增加压力 并说明没有核对
+- `proxy-manager doctor` 对启用的 VLESS 实例诊断握手目标 DNS TCP TLS 1.3 加 X25519 与 SNI 并区分 Core 是否在监听 与协议是否可用 诊断只检查服务端到握手目标的链路 不能代替真实客户端连接验收 只给警告 不改变退出码 没有 openssl 时 TLS 一项写未检查 不会自动安装
+- 降级风险 旧版 APM (v0.9.7 及以前) 不认识 vless 实例 在旧版里修改任何实例会重新生成配置并静默丢弃 VLESS 入站 实例文件仍在 但服务不再监听 本版本之后的 APM 会拒绝这种写入 旧版无法补救 所以有 VLESS 实例时不要把 APM 降级到不支持 VLESS 的版本 万一发生 升级回来后 `proxy-manager doctor` 会警告 已启用实例在运行配置里没有入站 执行 `proxy-manager sing-box sync` 用现有实例重新生成运行配置 (走与其他修改相同的事务 失败自动恢复)
 - 自动生成的密码在生成时显示一次 之后需要时用 `export ID secret` 显式查看 `show` 与 `list` 只显示已配置
 - `show` 只报告系统内部的监听状态 不代表公网可达
 
@@ -410,7 +419,7 @@ proxy-manager snell export show | secret             # show 使用已设置的 P
 ```
 
 - `sing-box` 生成可直接运行的 sing-box 客户端配置 含一个本机 `127.0.0.1:2080` 的 mixed 入站 `--redacted` 把凭据替换为 REDACTED 用于展示
-- `url` 只提供有明确依据的分享链接 AnyTLS 与 Hysteria2 遵循各自官方的 URI Scheme Shadowsocks 遵循 SIP002 与 SIP022 TUIC 没有稳定的通用 URI 不提供链接 请使用 sing-box 客户端配置 Snell 的 `snell://` 见下
+- `url` 只提供有明确依据的分享链接 AnyTLS 与 Hysteria2 遵循各自官方的 URI Scheme Shadowsocks 遵循 SIP002 与 SIP022 VLESS 使用社区通用的 REALITY 分享链接格式 字段与 sing-box 客户端 JSON 一致 但没有逐个第三方客户端验证导入 TUIC 没有稳定的通用 URI 不提供链接 请使用 sing-box 客户端配置 VLESS 的 sing-box 客户端配置已用真实 sing-box 客户端验证 Snell 的 `snell://` 见下
 - `qr` 在终端显示分享链接的二维码 需要 `qrencode` 命令 由 Alpine 软件包 `libqrencode-tools` 提供 只有在你进入二维码功能而且命令缺失时 Manager 才会用 apk 和系统已配置的软件源自动安装它 安装成功后继续生成二维码 已安装时不重复安装 其他任何功能都不会触发安装 安装失败 例如没有 root 网络或 DNS 不可用 软件源没有该包 超时 默认 120 秒 `APM_DEP_INSTALL_TIMEOUT` 可调 会说明原因 分享链接仍可用 链接通过标准输入传给 qrencode 不出现在进程参数里 也不写日志
 - Snell 导出 `surge` 生成 Surge 手册记录的单行配置 `名称 = snell, 主机, 端口, psk=…, version=6, mode=…` 启用 ShadowTLS 时追加 `shadow-tls-password` `shadow-tls-sni` `shadow-tls-version=3` 端口是公网入口端口 只使用官方文档记录的参数
 - Snell 导出 `url` 生成 `snell://PSK@主机:端口?version=6#名称` PSK 与名称按 UTF-8 字节做百分号编码 IPv6 加方括号 Surge 手册只记录了 snell:// 导入为 Snell 且缺省 version 为 4 所以 version 总是显式写出 官方没有记录 mode 与 ShadowTLS 的链接参数 在真实 Surge 6 导入测试确认之前 mode 不是 default 或启用了 ShadowTLS 时拒绝生成链接并说明原因 请改用 `surge` 单行 而不是生成导入后会丢参数的链接 链接里 PSK 的 userinfo 位置依据 Potatso 文档 尚未在真实 Surge 中验证
@@ -419,7 +428,7 @@ proxy-manager snell export show | secret             # show 使用已设置的 P
 
 ### 自签名 TLS 策略
 
-AnyTLS Hysteria2 TUIC 使用 Manager 生成的自签名证书 客户端默认跳过证书校验 这是有意的低维护设计 不需要域名 不需要申请与续期证书
+VLESS 使用 REALITY 不需要证书 `--embed-cert` 对它不适用 AnyTLS Hysteria2 TUIC 使用 Manager 生成的自签名证书 客户端默认跳过证书校验 这是有意的低维护设计 不需要域名 不需要申请与续期证书
 
 - 导出的 sing-box 配置默认写 `insecure` 并设置 server name
 - 需要时可以用 `--embed-cert` 把服务端证书嵌入客户端配置做证书固定校验 这是可选项

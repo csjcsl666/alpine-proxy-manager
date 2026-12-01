@@ -88,7 +88,83 @@ report_doctor() {
         fi
     done
 
+    _rpt_config_drift
+    _rpt_reality_diag
+
     [ "$_fails" -eq 0 ]
+}
+
+# 运行配置与实例不一致 (只读): 已启用实例没有对应的入站, 典型成因是旧版 APM 降级后重新生成配置丢弃了不认识的实例
+_rpt_config_drift() {
+    local _d
+    core_discover singbox
+    [ "$CF_INSTALLED" = yes ] && [ "$CF_MANAGED" = yes ] || return 0
+    _d=$(_sb_config_drift)
+    [ -n "$_d" ] || return 0
+    printf '运行配置：警告 (已启用的实例 %s 在 config.json 里没有入站, 服务没有为它们监听; 可能是旧版 APM 降级后重新生成配置丢弃了它们, 或配置被手工改过; 实例文件还在, 执行 proxy-manager sing-box sync 重新生成)\n' "$(printf '%s' "$_d" | tr '\n' ' ' | sed 's/ $//')"
+}
+
+# REALITY 握手目标诊断 (只对 APM 管理的 sing-box 里启用的 vless 实例)
+# 区分三件事: Core 是否在监听 (Core 运行正常), 服务端到握手目标的链路 (DNS TCP TLS 1.3 加 X25519 与 SNI), 协议是否真的可用
+# 诊断只检查服务端自己到握手目标这一段 不能代替真实客户端连接验收 结果只作警告 不改变 doctor 的退出码
+# 每一步有超时 没有对应工具时写未检查 不自动安装任何东西 不修改系统
+_rpt_reality_diag() {
+    local _f _id _hs _hp _sni _any _bin _out _rc _ip _ssl
+    core_discover singbox
+    [ "$CF_INSTALLED" = yes ] && [ "$CF_MANAGED" = yes ] || return 0
+    _any=0
+    for _f in $(state_list_confs "$(state_instances_dir)"); do
+        [ "$(kv_get "$_f" type)" = vless ] || continue
+        [ "$(kv_get "$_f" enabled)" = true ] || continue
+        _id=$(kv_get "$_f" id)
+        _hs=$(kv_get "$_f" tls.handshake_server)
+        _hp=$(kv_get "$_f" tls.handshake_port)
+        _sni=$(kv_get "$_f" tls.server_name)
+        [ "$_any" = 1 ] || printf 'REALITY 握手目标诊断：\n'
+        _any=1
+        if _sb_inst_listening "$_f"; then
+            printf '  %s Core 监听：正常 (端口 %s)\n' "$_id" "$(kv_get "$_f" listen_port)"
+        else
+            printf '  %s Core 监听：警告 (端口 %s 没有监听)\n' "$_id" "$(kv_get "$_f" listen_port)"
+        fi
+        printf '  %s 握手目标：%s 端口 %s (服务名 %s)\n' "$_id" "$_hs" "$_hp" "$_sni"
+        # DNS
+        if is_ipv4 "$_hs"; then
+            printf '  %s DNS：无需解析 (IPv4 地址)\n' "$_id"
+        else
+            _ip=
+            if _out=$(_snell_tool getent 2>/dev/null) && [ -n "$_out" ]; then
+                _ip=$(_client_timeout 5 "$_out" ahosts "$_hs" 2>/dev/null | awk 'NR == 1 { print $1 }')
+                if [ -n "$_ip" ]; then printf '  %s DNS：正常 (%s)\n' "$_id" "$_ip"; else printf '  %s DNS：警告 (无法解析 %s, 服务端运行时也无法连接握手目标)\n' "$_id" "$_hs"; fi
+            else
+                printf '  %s DNS：未检查 (没有 getent)\n' "$_id"
+            fi
+        fi
+        # TCP 用官方 sing-box 的 tools connect 建立连接, 超时退出 124 表示连接已建立并保持
+        if _bin=$(core_trusted_binary singbox 2>/dev/null) && command -v timeout >/dev/null 2>&1; then
+            _out=$(timeout 5 "$_bin" tools connect "$_hs:$_hp" < /dev/null 2>&1)
+            _rc=$?
+            case $_rc in
+                124|0) printf '  %s TCP：正常\n' "$_id" ;;
+                *) printf '  %s TCP：警告 (无法连接 %s:%s %s)\n' "$_id" "$_hs" "$_hp" "$(printf '%s' "$_out" | sed 's/\x1b\[[0-9;]*m//g' | tail -n 1 | cut -c1-100)" ;;
+            esac
+        else
+            printf '  %s TCP：未检查 (没有已确认的 sing-box 或 timeout)\n' "$_id"
+        fi
+        # TLS 1.3 加 X25519 加 SNI: REALITY 要求握手目标支持 TLS 1.3 与 X25519 openssl 不在时不检查
+        if _ssl=$(_snell_tool openssl 2>/dev/null) && [ -n "$_ssl" ] && command -v timeout >/dev/null 2>&1; then
+            _out=$(printf '' | timeout 8 "$_ssl" s_client -connect "$_hs:$_hp" -servername "$_sni" -tls1_3 -groups X25519 2>&1)
+            if printf '%s' "$_out" | grep -q 'TLSv1.3'; then
+                printf '  %s TLS：正常 (TLS 1.3 加 X25519, SNI %s)\n' "$_id" "$_sni"
+            else
+                printf '  %s TLS：警告 (与 %s:%s 的 TLS 1.3 加 X25519 握手失败, SNI %s, REALITY 需要握手目标支持它们)\n' "$_id" "$_hs" "$_hp" "$_sni"
+            fi
+        else
+            printf '  %s TLS：未检查 (没有 openssl, doctor 不自动安装)\n' "$_id"
+        fi
+        printf '  %s 协议可用性：未验证 (以上只检查服务端到握手目标的链路, 不能代替真实客户端连接验收)\n' "$_id"
+    done
+    return 0
 }
 
 # 一个 Core 的摘要块, 消费 core_discover 已填好的 CF_* 事实
@@ -315,6 +391,30 @@ _rpt_state_line() {
 }
 
 # 版本行: 二进制自报的版本, 发布名不同时再附上
+# 版本线维护状态 (本机常量表 不联网) 没有该线信息时不输出
+_rpt_singbox_line_status() {
+    local _l
+    _l=$(core_singbox_line_status "${CF_VERSION_EXACT:-}")
+    [ -n "$_l" ] || _l=$(core_singbox_line_status "${CF_VERSION_REPORTED:-}")
+    [ -z "$_l" ] || printf '  版本线：%s\n' "$_l"
+}
+
+# 资源档位提示 (按有效内存上限 只读命令里自己探测)
+_rpt_singbox_mem_note() {
+    local _n
+    env_probe_memory 2>/dev/null
+    _n=$(core_singbox_mem_note "${ENV_MEM_LIMIT:-0}")
+    [ -z "$_n" ] || printf '  %s\n' "$_n"
+}
+
+# 上次更新被打断的痕迹: 旧二进制备份 .old 只在更新进行中存在, 验证通过后会删除
+# 只读命令只提示 不处理 恢复由 sing-box update 执行
+_rpt_singbox_interrupted() {
+    [ -n "${CF_BINARY:-}" ] || return 0
+    [ -e "$(env_path "$CF_BINARY").old" ] || [ -L "$(env_path "$CF_BINARY").old" ] || return 0
+    printf '  警告：发现 %s.old, 上次更新可能被打断, 执行 sing-box update 会先自动判断并恢复或清理\n' "$CF_BINARY"
+}
+
 _rpt_version_line() {
     printf '  版本：%s (二进制自报' "${CF_VERSION_REPORTED:-未知}"
     if [ -n "$CF_VERSION_EXACT" ] && [ "$CF_VERSION_EXACT" != unknown ] && [ "${CF_VERSION_EXACT#v}" != "${CF_VERSION_REPORTED#v}" ]; then printf '; 发布 %s' "$CF_VERSION_EXACT"; fi
@@ -479,6 +579,8 @@ report_singbox_status() {
         return 0
     fi
     _rpt_version_line
+    _rpt_singbox_line_status
+    _rpt_singbox_interrupted
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
     _rpt_service_line
     _rpt_listeners
@@ -495,6 +597,9 @@ report_singbox_info() {
         return 0
     fi
     _rpt_version_line
+    _rpt_singbox_line_status
+    _rpt_singbox_interrupted
+    _rpt_singbox_mem_note
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
     _rpt_service_line
     _rpt_listeners

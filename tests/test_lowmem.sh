@@ -476,4 +476,106 @@ assert_eq "oom.group 为 1: 不修改 Snell" 0 "$(cat "$A/proc/801/oom_score_adj
 assert_eq "oom.group 为 1: 不修改 sshd" 0 "$(cat "$A/proc/524/oom_score_adj")"
 assert_not_contains "oom.group 为 1: 不显示 SSH 已生效" "$out" "SSH 保护：已生效"
 
+# ============ 轻量模式: 没有常驻进程 (资源管理使用) ============
+printf '== 轻量模式\n'
+A="$T_TMP/light1"
+mk_lm "$A" $((64 * MIB)) "$HYT_R" "$HYT_W"
+mk_sshd "$A" 301 0 sshd
+mk_sshd "$A" 302 0 sshd
+out=$(lm enable --light --plan)
+assert_contains "light plan: 列出 tcp 变更" "$out" "/proc/sys/net/ipv4/tcp_rmem："
+assert_contains "light plan: 说明一次性服务没有常驻进程" "$out" "没有常驻进程 没有后台轮询"
+assert_contains "light plan: 声明预览" "$out" "预览 尚未修改任何设置"
+assert_contains "light plan: 不修改 Core 与拥塞控制" "$out" "不修改：Core 配置 拥塞控制 路由 防火墙 sysctl 配置文件"
+assert_fail "light plan: 没有写设置文件" test -e "$A/etc/alpine-proxy-manager/lowmem.conf"
+assert_fail "light plan: 没有保存原值" test -e "$A/var/lib/alpine-proxy-manager/lowmem.orig"
+assert_fail "light plan: 没有安装服务" test -e "$A/etc/init.d/apm-lowmem"
+assert_eq "light plan: tcp 没有改" "$(printf '%s' "$HYT_R" | tr -s '\t ' ' ')" "$(tcp rmem)"
+out=$(lm enable --light --snell-sacrifice)
+assert_contains "light 与 snell-sacrifice 互斥" "$out" "不能同时使用"
+out=$(lm enable --light)
+assert_contains "light enable: 内存取证未启用" "$out" "内存取证：未启用（轻量模式不启动常驻进程"
+assert_eq "light: tcp 已调整" "4096 131072 6291456" "$(tcp rmem)"
+assert_eq "light: sshd 301 已降分" -500 "$(cat "$A/proc/301/oom_score_adj")"
+assert_eq "light: sshd 302 已降分" -500 "$(cat "$A/proc/302/oom_score_adj")"
+assert_eq "light: 设置文件 mode" light "$(kv_get "$A/etc/alpine-proxy-manager/lowmem.conf" mode)"
+assert_eq "light: 取证关闭" off "$(kv_get "$A/etc/alpine-proxy-manager/lowmem.conf" forensics)"
+INIT=$A/etc/init.d/apm-lowmem
+assert_ok "light: 服务脚本存在" test -f "$INIT"
+assert_contains "light: 服务脚本有 Manager 标记" "$(cat "$INIT")" "# apm-managed: apm-lowmem"
+assert_eq "light: 服务脚本没有 supervise-daemon" 0 "$(grep -c 'supervise-daemon\|^command=' "$INIT")"
+assert_eq "light: 服务脚本没有常驻 command_args" 0 "$(grep -c 'command_args' "$INIT")"
+assert_contains "light: 服务开机调用 lowmem boot" "$(cat "$INIT")" "lowmem boot"
+assert_eq "light: 脚本语法正确" 0 "$(sh -n "$INIT" >/dev/null 2>&1; echo $?)"
+assert_ok "light: 加入开机" test -e "$A/etc/runlevels/default/apm-lowmem"
+out=$(lm status)
+assert_contains "light status: 保护已启用" "$out" "保护状态：已启用"
+assert_contains "light status: ssh 已生效" "$out" "SSH 保护：已生效"
+assert_not_contains "light status: 没有取证运行字样" "$out" "内存取证：运行中"
+# 模式不能静默切换
+out=$(lm enable)
+assert_contains "已是 light 再用 daemon 模式被拒绝" "$out" "请先 lowmem disable"
+# 模拟重启后: sshd 分数恢复默认 开机一次性服务重新应用 (只调用 boot)
+printf '0\n' > "$A/proc/301/oom_score_adj"
+printf '0\n' > "$A/proc/302/oom_score_adj"
+printf '4096\t1048576\t128516096\n' > "$A/proc/sys/net/ipv4/tcp_rmem"
+out=$(lm boot)
+assert_eq "boot 重新应用 tcp" "4096 131072 6291456" "$(tcp rmem)"
+assert_eq "boot 重新应用 sshd 分数" -500 "$(cat "$A/proc/301/oom_score_adj")"
+# 恢复
+out=$(lm disable)
+assert_contains "light disable 恢复 ssh" "$out" "SSH 保护"
+assert_eq "light disable: tcp 恢复原值" "$(printf '%s' "$HYT_R" | tr -s '\t ' ' ')" "$(tcp rmem)"
+assert_eq "light disable: sshd 恢复" 0 "$(cat "$A/proc/301/oom_score_adj")"
+assert_fail "light disable: 服务脚本删除" test -e "$A/etc/init.d/apm-lowmem"
+assert_fail "light disable: 设置文件删除" test -e "$A/etc/alpine-proxy-manager/lowmem.conf"
+# 管理员后来自己改了值: 不覆盖
+A="$T_TMP/light2"
+mk_lm "$A" $((64 * MIB)) "$HYT_R" "$HYT_W"
+lm enable --light >/dev/null
+printf '4096\t262144\t4194304\n' > "$A/proc/sys/net/ipv4/tcp_rmem"
+lm disable >/dev/null
+assert_eq "light: 管理员改过的 tcp_rmem 不被覆盖" "4096 262144 4194304" "$(tcp rmem)"
+
+# ============ 观察模式: 只启动取证守护 不修改任何系统参数 (资源管理的动态模式使用) ============
+printf '== 观察模式\n'
+A="$T_TMP/obs1"
+mk_lm "$A" $((64 * MIB)) "$HYT_R" "$HYT_W"
+mk_sshd "$A" 301 0 sshd
+out=$(lm enable --observe --plan)
+assert_contains "observe plan: 常驻观察守护" "$out" "常驻观察守护"
+assert_contains "observe plan: 不修改任何系统参数" "$out" "不修改任何系统参数"
+assert_contains "observe plan: tcp 不修改" "$out" "TCP 缓冲：不修改"
+assert_fail "observe plan: 没有写设置" test -e "$A/etc/alpine-proxy-manager/lowmem.conf"
+out=$(lm enable --observe --light)
+assert_contains "observe 与 light 互斥" "$out" "不能同时使用"
+BEFORE_R=$(tcp rmem)
+out=$(lm enable --observe)
+assert_eq "observe: tcp 没改" "$BEFORE_R" "$(tcp rmem)"
+assert_eq "observe: sshd 分数没改" 0 "$(cat "$A/proc/301/oom_score_adj")"
+CONF=$A/etc/alpine-proxy-manager/lowmem.conf
+assert_eq "observe: 模式 daemon" daemon "$(kv_get "$CONF" mode)"
+assert_eq "observe: tcp 关" off "$(kv_get "$CONF" tcp)"
+assert_eq "observe: ssh 关" off "$(kv_get "$CONF" ssh)"
+assert_eq "observe: 取证开" on "$(kv_get "$CONF" forensics)"
+assert_contains "observe: 服务脚本是常驻模式" "$(cat "$A/etc/init.d/apm-lowmem")" "supervise-daemon"
+assert_ok "observe: 加入开机" test -e "$A/etc/runlevels/default/apm-lowmem"
+assert_eq "observe: 原值文件里没有 tcp 项 (没有改)" "" "$(kv_get "$A/var/lib/alpine-proxy-manager/lowmem.orig" tcp_rmem_orig)"
+# 从观察模式升级到完整保护 (同为常驻模式 允许)
+out=$(lm enable)
+assert_eq "完整保护后 tcp 调整" "4096 131072 6291456" "$(tcp rmem)"
+assert_eq "完整保护后模式仍是 daemon" daemon "$(kv_get "$CONF" mode)"
+assert_eq "完整保护后 sshd 降分" -500 "$(cat "$A/proc/301/oom_score_adj")"
+# 恢复
+out=$(lm disable)
+assert_eq "disable 后 tcp 恢复原值" "$(printf '%s' "$HYT_R" | tr -s '\t ' ' ')" "$(tcp rmem)"
+assert_eq "disable 后 sshd 恢复" 0 "$(cat "$A/proc/301/oom_score_adj")"
+assert_fail "disable 后服务脚本删除" test -e "$A/etc/init.d/apm-lowmem"
+# 观察模式下再选轻量: 要求先 disable (不留下旧模式的进程)
+A="$T_TMP/obs2"
+mk_lm "$A" $((64 * MIB)) "$HYT_R" "$HYT_W"
+lm enable --observe >/dev/null
+out=$(lm enable --light)
+assert_contains "观察转轻量要求先 disable" "$out" "请先 lowmem disable"
 t_done
+

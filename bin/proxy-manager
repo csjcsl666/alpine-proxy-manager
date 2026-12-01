@@ -14,7 +14,7 @@ if [ "${1:-}" = sing-box ] && [ "${2:-}" = health ] && [ "${3:-}" = run ]; then
     exec sh "$APM_HOME/lib/sbhealth-daemon.sh"
 fi
 
-for _m in common environment state core model policy txn report client snell snellnet snellstls compat anytlsgw singbox sbhealth manager lowmem ecn tui; do
+for _m in common environment state core model policy txn report client snell snellnet snellstls compat anytlsgw singbox sbhealth manager lowmem ecn resource resource_singbox tui; do
     # shellcheck source=/dev/null
     . "$APM_HOME/lib/$_m.sh" || { echo "加载 lib/$_m.sh 失败" >&2; exit 1; }
 done
@@ -57,15 +57,18 @@ usage() {
   sing-box status | info | log [N] | check            状态 事实 日志 配置检查
   sing-box install [--release 标签]    下载官方 musl release 安装并启动 默认 v1.13.14
   sing-box start | stop | restart
+  sing-box sync                        用现有实例重新生成运行配置 (实例与配置不一致时 例如旧版 APM 降级后丢失了入站) 走与修改相同的事务
   sing-box update [标签] [--force]     更新二进制 先用新二进制检查当前配置 失败自动回滚
   sing-box uninstall [--purge]         卸载 默认保留配置 证书 日志与实例
-  sing-box add anytls|hysteria2|tuic|shadowsocks [--name ID] [--port N | --listen ADDR] [--password-stdin]
+  sing-box add anytls|hysteria2|tuic|shadowsocks|vless [--name ID] [--port N | --listen ADDR] [--password-stdin]
                 [--server-name 名 (TLS 协议)] [--uuid UUID --congestion-control cubic|new_reno|bbr (tuic)]
                 [--method 方法 (shadowsocks, 默认 2022-blake3-aes-128-gcm)]
+                [--handshake-server 域名 --handshake-port N --short-id 十六进制 --uuid UUID (vless REALITY+Vision, 私钥自动生成, 手动用 --private-key-stdin --public-key 公钥)]
   sing-box list | show ID
   sing-box enable ID | disable ID | delete ID
   sing-box set ID port|listen|server-name|congestion-control 值 | set ID uuid UUID|--generate
   sing-box set ID password --stdin|--generate | set ID method 方法 [--stdin|--generate]
+  sing-box set ID handshake-server 域名 [端口] | short-id 十六进制|--generate | reality-key --generate|--stdin 公钥 (vless)
   sing-box access ID [show|unrestricted|allowlist|clear | add 地址 端口 | delete 地址 端口]  目标访问限制 (按实例, 跨协议)
   sing-box socks list | show 名称 | add --server 地址 --port 端口 (--no-auth | --username 名 --password-stdin) [--name 名称]
   sing-box socks set 名称 server|port|no-auth|credential 用户名 --password-stdin|password --password-stdin
@@ -78,6 +81,7 @@ usage() {
   snell export surge | url             Surge 单行配置与 snell:// 分享链接 (含凭据)
   snell export info [--secret] | show [--secret] | secret   Snell 客户端信息 info 按需查询公网 IP 不需要先设置客户端连接地址 show 使用已设置的客户端连接地址 secret 显示 PSK --secret 在连接信息里直接给出 PSK
   lowmem status | detail | log [N]   网络与进程保护 (低内存环境, 针对 Snell, 默认关闭) 实时检测结果与各项是否生效 取证记录
+  resource status | mode dynamic|fixed|off | choose | protect plan|enable|disable | recover | log   资源管理 (APM 自身功能 首次安装时 64 到 128 MiB 自动开启动态 128 MiB 及以上由你选择 可随时切换或关闭并持久记录)
   lowmem enable [--assume-own-netns] [--snell-sacrifice]   自动检测内存上限 TCP 缓冲 sshd 与 cgroup 只调整需要调整的项目 --assume-own-netns 声明独占网络命名空间 --snell-sacrifice 高级选项 OOM 时先终止 Snell
   lowmem disable   恢复原值 删除服务与设置文件
   ecn status | ecn set 0|1|2 | ecn off|active|passive | ecn restore   ECN 管理 查看 tcp_ecn 与 tcp_ecn_fallback 运行时切换 (只改运行时 不写 sysctl 配置) 恢复原值 用 ss -tie 检查已建立连接的实际协商
@@ -105,13 +109,29 @@ case ${1:-help} in
             *) apm_err "未知的 core 子命令: $2"; usage >&2; exit 2 ;;
         esac
         ;;
-    snell) shift; snell_cli "$@"; exit $? ;;
-    compat) shift; compat_cli "$@"; exit $? ;;
+    snell)
+        shift
+        _core_cmd=${1:-}
+        snell_cli "$@"
+        _core_rc=$?
+        # 资源管理是 APM 自己的功能 任何 Core 安装成功后都做一次首次检测 (没有适配层的 Core 不会被启用也不会被虚假宣称支持)
+        if [ "$_core_cmd" = install ] && [ "$_core_rc" -eq 0 ]; then resource_auto_detect install || :; fi
+        exit "$_core_rc"
+        ;;
     anytls-gateway) shift; agw_cli "$@"; exit $? ;;
     manager) shift; manager_cli "$@"; exit $? ;;
     lowmem) shift; lowmem_cli "$@"; exit $? ;;
+    resource) shift; resource_cli "$@"; exit $? ;;
     ecn) shift; ecn_cli "$@"; exit $? ;;
-    sing-box|singbox) shift; singbox_cli "$@"; exit $? ;;
+    compat) shift; compat_cli "$@"; exit $? ;;
+    sing-box|singbox)
+        shift
+        _core_cmd=${1:-}
+        singbox_cli "$@"
+        _core_rc=$?
+        if [ "$_core_cmd" = install ] && [ "$_core_rc" -eq 0 ]; then resource_auto_detect install || :; fi
+        exit "$_core_rc"
+        ;;
     help|--help|-h) usage ;;
     *) apm_err "未知命令: $1"; usage >&2; exit 2 ;;
 esac

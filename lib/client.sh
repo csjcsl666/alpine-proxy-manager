@@ -25,6 +25,10 @@ CX_HOST=
 CX_PORT=
 CX_SNI=
 CX_TLSMODE=
+CX_REALITY=no
+CX_FLOW=
+CX_PBK=
+CX_SID=
 CX_CERT=
 CX_UUID=
 CX_PASS=
@@ -396,8 +400,22 @@ _cx_load_sb_creds() { # FILE
     CX_CERT=
     CX_TLSINS=yes
     CX_SANOK=yes
+    CX_REALITY=no
+    CX_FLOW=
+    CX_PBK=
+    CX_SID=
     case $CX_TYPE in
         tuic) CX_UUID=$(kv_get "$_f" credential.uuid); CX_CC=$(kv_get "$_f" transport.congestion_control) ;;
+        vless)
+            # REALITY: 没有证书与证书校验, 客户端必须使用服务端 server_name (不同的 SNI 会被服务端当作探测转发到握手目标), 私钥只在服务端, 永不导出
+            CX_UUID=$(kv_get "$_f" credential.uuid)
+            CX_REALITY=yes
+            CX_FLOW=$(kv_get "$_f" transport.flow)
+            CX_PBK=$(kv_get "$_f" tls.reality_public_key)
+            CX_SID=$(kv_get "$_f" tls.reality_short_id)
+            CX_SNI=$(kv_get "$_f" tls.server_name)
+            CX_SNI_SRC=instance
+            ;;
         shadowsocks) CX_METHOD=$(kv_get "$_f" credential.method) ;;
     esac
     if _sb_type_tls "$CX_TYPE"; then
@@ -430,6 +448,7 @@ _cx_label() {
         hysteria2) printf 'Hysteria2' ;;
         tuic) printf 'TUIC' ;;
         shadowsocks) printf 'Shadowsocks' ;;
+        vless) printf 'VLESS' ;;
         snell) printf 'Snell' ;;
     esac
 }
@@ -458,11 +477,20 @@ _cx_r_show() {
             printf '  证书：由 CA 签发 (客户端按证书链与服务器名称校验, 连接地址需要是证书覆盖的域名)\n'
         fi
     fi
+    if [ "$CX_REALITY" = yes ]; then
+        printf '  TLS：REALITY (没有证书, 不需要也不应该跳过证书验证)\n'
+        printf '  TLS 服务名（SNI）：%s (必须与服务端一致, 取自实例配置)\n' "$CX_SNI"
+        printf '  flow：%s\n' "$CX_FLOW"
+        printf '  uTLS 指纹：chrome (导出的配置固定使用, 服务端不校验)\n'
+        printf '  公钥：%s\n' "$CX_PBK"
+    fi
     [ -z "$CX_UUID" ] || printf '  UUID：%s\n' "$CX_UUID"
     [ -z "$CX_METHOD" ] || printf '  method：%s\n' "$CX_METHOD"
     [ "$CX_TYPE" != tuic ] || printf '  拥塞控制：%s\n' "${CX_CC:-未指定 (客户端默认)}"
     [ -z "$CX_MODE" ] || printf '  mode：%s\n' "$CX_MODE"
-    if [ "${CX_SHOW_SECRET:-no}" = yes ]; then
+    if [ "$CX_REALITY" = yes ]; then
+        if [ "${CX_SHOW_SECRET:-no}" = yes ]; then printf '  short id：%s\n' "$CX_SID"; else printf '  凭据：short id 已配置 (用 export 的 secret 操作显式查看, 或 show --secret 一次看全)\n'; fi
+    elif [ "${CX_SHOW_SECRET:-no}" = yes ]; then
         if [ "$CX_TYPE" = snell ]; then printf '  psk：%s\n' "$CX_PASS"; else printf '  密码：%s\n' "$CX_PASS"; fi
     else
         printf '  凭据：已配置 (用 export 的 secret 操作显式查看, 或 show --secret 一次看全)\n'
@@ -483,7 +511,9 @@ _cx_r_show() {
 _cx_r_secret() {
     [ -z "$CX_UUID" ] || printf 'UUID：%s\n' "$CX_UUID"
     [ -z "$CX_METHOD" ] || printf 'method：%s\n' "$CX_METHOD"
-    if [ "$CX_TYPE" = snell ]; then
+    if [ "$CX_REALITY" = yes ]; then
+        printf '公钥：%s\nshort id：%s\n' "$CX_PBK" "$CX_SID"
+    elif [ "$CX_TYPE" = snell ]; then
         printf 'psk：%s\n' "$CX_PASS"
     else
         printf '密码：%s\n' "$CX_PASS"
@@ -493,9 +523,15 @@ _cx_r_secret() {
 # ---- 渲染: sing-box 客户端 JSON ----
 # REDACT yes 时凭据写成 REDACTED, 方便展示与调试, EMBED yes 时嵌入服务端证书代替 insecure
 _cx_r_singbox() { # REDACT EMBED
-    local _pw _crt
+    local _pw _crt _uu _sid
     _pw=$CX_PASS
-    [ "$1" != yes ] || _pw=REDACTED
+    _uu=$CX_UUID
+    _sid=$CX_SID
+    [ "$1" != yes ] || { _pw=REDACTED; [ "$CX_REALITY" != yes ] || { _uu=REDACTED; _sid=REDACTED; }; }
+    if [ "$CX_REALITY" = yes ] && [ "$2" = yes ]; then
+        apm_err "$CX_ID: REALITY 没有证书, 不支持 --embed-cert"
+        return 1
+    fi
     printf '{\n  "log": {\n    "level": "warn"\n  },\n  "inbounds": [\n    {\n      "type": "mixed",\n      "tag": "mixed-in",\n      "listen": "127.0.0.1",\n      "listen_port": 2080\n    }\n  ],\n  "outbounds": [\n    {\n'
     printf '      "type": "%s",\n      "tag": "proxy",\n      "server": "%s",\n      "server_port": %s,\n' "$CX_TYPE" "$CX_HOST" "$CX_PORT"
     case $CX_TYPE in
@@ -508,6 +544,10 @@ _cx_r_singbox() { # REDACT EMBED
             ;;
         shadowsocks)
             printf '      "method": "%s",\n      "password": "%s"\n' "$CX_METHOD" "$_pw"
+            ;;
+        vless)
+            printf '      "uuid": "%s",\n      "flow": "%s",\n' "$_uu" "$CX_FLOW"
+            printf '      "tls": {\n        "enabled": true,\n        "server_name": "%s",\n        "utls": {\n          "enabled": true,\n          "fingerprint": "chrome"\n        },\n        "reality": {\n          "enabled": true,\n          "public_key": "%s",\n          "short_id": "%s"\n        }\n      }\n' "$CX_SNI" "$CX_PBK" "$_sid"
             ;;
     esac
     if [ -n "$CX_TLSMODE" ]; then
@@ -562,6 +602,12 @@ _cx_r_url() {
                 *) _auth=$(_cx_b64url "$CX_METHOD:$CX_PASS") ;;
             esac
             printf 'ss://%s@%s:%s#%s\n' "$_auth" "$_host" "$CX_PORT" "$_name"
+            ;;
+        vless)
+            # 社区通用的 VLESS 分享链接格式 (REALITY 参数 security=reality pbk sid sni fp flow), 只验证了字段与 sing-box 客户端 JSON 一致, 没有逐个第三方客户端验证导入
+            _sni=$(_cx_pct "$CX_SNI") || return 1
+            printf 'vless://%s@%s:%s?encryption=none&flow=%s&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s\n' \
+                "$CX_UUID" "$_host" "$CX_PORT" "$CX_FLOW" "$_sni" "$CX_PBK" "$CX_SID" "$_name"
             ;;
         *)
             return 3
@@ -630,6 +676,7 @@ singbox_endpoint() { # ID [show | set HOST PORT | clear | sni set NAME | sni cle
                 clear) [ $# -eq 0 ] || { apm_err "sni clear 不需要参数"; return 2; } ;;
                 *) apm_err "用法: sing-box endpoint $_id sni set 名称 | sni clear"; return 2 ;;
             esac
+            if _sb_type_reality "$(kv_get "$_f" type)"; then apm_err "vless 使用 REALITY, 客户端 TLS 服务名必须与服务端一致, 不能单独指定 (要更换请用 sing-box set 实例ID server-name 名称)"; return 2; fi
             _sb_type_tls "$(kv_get "$_f" type)" || { apm_err "$(kv_get "$_f" type) 不使用 TLS, 没有 TLS 服务名"; return 2; }
             ;;
         *) apm_err "未知的 endpoint 操作: $_act"; return 2 ;;
@@ -949,6 +996,7 @@ _cx_snell_ep_file() { printf '%s/snell-endpoint.conf' "$(state_etc)"; }
 # 读取 Snell 的客户端事实, 配置来自 Core 配置文件, 端点来自独立的元数据文件
 _cx_load_snell_creds() {
     local _c _l
+    CX_REALITY=no
     _c=$(env_path "$SNELL_CONF")
     [ -f "$_c" ] || { apm_err "没有找到 Snell 配置 $SNELL_CONF"; return 1; }
     [ -r "$_c" ] || { apm_err "无法读取 $SNELL_CONF (需要 root)"; return 1; }
@@ -1226,6 +1274,7 @@ _cx_agw_ep_file() { printf '%s/anytlsgw-endpoint-%s.conf' "$(state_etc)" "$1"; }
 # 读取并校验一条转发线路的客户端事实, 缺失或无效就失败, 不猜测不使用默认
 _cx_load_agw_creds() { # ID或端口
     local _f _id _l
+    CX_REALITY=no
     _f=$(_agw_state)
     [ -r "$_f" ] || { apm_err "无法读取转发线路记录 (需要 root)"; return 1; }
     kv_check_syntax "$_f" || { apm_err "转发线路记录无效, 拒绝导出"; return 1; }

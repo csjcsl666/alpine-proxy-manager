@@ -308,6 +308,8 @@ manager_update() {
     printf 'Manager 更新成功。\n\n原版本：%s\n新版本：%s\nBuild：%s\n\n' "$_cur" "$_nv" "$_nb"
     _mgr_core_report Snell snell "$_sp0"
     _mgr_core_report sing-box singbox "$_bp0"
+    # 资源管理的一次性初始选择 (新版本里才有这个功能 只在还没有完成首次选择时询问 完成之后更新不再询问) 非交互环境不替用户选择
+    "$_link" resource choose --if-pending || :
     printf '\n请重新运行 apm 使用新版管理界面。\n'
     return 0
 }

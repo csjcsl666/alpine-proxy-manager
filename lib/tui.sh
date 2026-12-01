@@ -1763,6 +1763,117 @@ $_t"
     done
 }
 
+# ---- 资源管理 (APM 自身的系统级功能 不属于任何 Core) ----
+# 只调用 resource_* 公共入口 显示与动作都在 lib/resource.sh 里 TUI 只是管理入口 后台运行与 TUI 无关
+
+# 选择一个模式: 先显示将要发生的事 再确认 然后应用 (旧模式先安全停止并恢复)
+_tui_res_select() { # dynamic|fixed|off
+    local _msg
+    _tui_need_root || return 0
+    env_probe_memory 2>/dev/null
+    resource_scan_cores
+    _tui_clear
+    case $1 in
+        dynamic)
+            _tui_header "选择：动态资源管理"
+            printf '将安装并启动后台观察守护 (OpenRC 服务 apm-lowmem 常驻 约 1 MB 内存 不依赖 TUI)\n只观察与记录 OOM 事件 不修改 TCP 缓冲与 sshd 分数 不杀连接 不重启 Core 不限制连接数\n没有证据证明它能防止 OOM 它提供的是证据与预警\n' ;;
+        fixed)
+            _tui_header "选择：静态资源管理（固定比例）"
+            printf '将要修改的内容：\n'
+            _res_fixed_plan
+            printf '这是实验性参数 不是最佳值或安全上限 没有后台进程\n' ;;
+        off)
+            _tui_header "关闭资源管理"
+            printf '将停止后台观察守护 移除内存封顶 恢复 APM 修改过的设置 (不覆盖你之后改过的值)\n选择会被记住 重启与重装 Core 都不会自动重新开启 Core 配置与运行状态不受影响\n' ;;
+    esac
+    if [ "$1" != off ] && [ "$(resource_first_policy "${ENV_MEM_LIMIT:-0}")" = unsupported ]; then
+        printf '\n'
+        _res_low_warning
+        printf '\n'
+    fi
+    if [ "$(resource_mode)" != unset ] && [ "$(resource_mode)" != "$1" ]; then
+        printf '当前模式 %s 会先被安全停止并恢复 再应用新选择\n' "$(resource_mode_label "$(resource_mode)")"
+    fi
+    if tui_confirm "确认？"; then
+        _tui_do resource_apply_mode "$1" --yes
+        printf '%s\n' "$TUI_OUT"
+        _tui_page
+    fi
+}
+
+_tui_res_items() {
+    local _m _mark _k
+    _m=$(resource_mode)
+    for _k in dynamic fixed off; do
+        _mark=
+        [ "$_k" != "$_m" ] || _mark="（当前）"
+        case $_k in
+            dynamic) printf 'dynamic|动态资源管理%s：后台观察守护，只观察与记录\n' "$_mark" ;;
+            fixed) printf 'fixed|静态资源管理%s：固定比例，实验性，sing-box 下次启动生效\n' "$_mark" ;;
+            off) printf 'off|关闭资源管理%s\n' "$_mark" ;;
+        esac
+    done
+}
+
+# 一次性初始选择 (首次引入或从旧版本升级后还没有选择过时) 之后 APM 更新不再询问
+tui_resource_choose() {
+    _tui_clear
+    _tui_header "资源管理：初始选择（只询问这一次）"
+    printf '当前：%s\n选择之后 APM 更新不会再询问 随时可以在 资源管理 页修改或关闭\n\n' "$(resource_mode_label "$(resource_mode)")"
+    _res_set init_prompted=yes >/dev/null 2>&1 || :
+    tui_choose "$(_tui_res_items)" "暂不选择（保持当前，之后在 资源管理 页选择）"
+    case $TUI_KEY in
+        back|invalid) return 0 ;;
+        dynamic|fixed|off) _tui_res_select "$TUI_KEY" ;;
+    esac
+}
+
+tui_resource_menu() {
+    local _items _p
+    while :; do
+        _tui_clear
+        _tui_header "资源管理"
+        _tui_do resource_status
+        printf '%s\n' "$TUI_OUT"
+        printf '\n'
+        env_probe_memory 2>/dev/null
+        _items=$(_tui_res_items)
+        _p=$(resource_protection)
+        if [ "$_p" = on ]; then
+            _items="$_items
+poff|关闭系统级保护（恢复 APM 修改过的参数，不覆盖你之后改过的值）"
+        elif [ "$(resource_mode)" = dynamic ] || [ "$(resource_mode)" = fixed ]; then
+            _items="$_items
+pon|开启低内存保护（先显示具体变更，确认后才修改系统参数）"
+        fi
+        if [ -n "$(_res_get switching 2>/dev/null)" ]; then
+            _items="$_items
+rec|恢复被中断的模式切换（清理专属改动，回到尚未选择）"
+        fi
+        tui_choose "$_items" "返回"
+        case $TUI_KEY in
+            back) return 0 ;;
+            dynamic|fixed|off) _tui_res_select "$TUI_KEY" ;;
+            rec) _tui_need_root || continue; _tui_clear; _tui_header "恢复"; _tui_do resource_recover; _tui_page ;;
+            pon)
+                _tui_need_root || continue
+                _tui_clear
+                _tui_header "开启低内存保护"
+                _tui_do resource_protect_plan
+                printf '%s\n\n' "$TUI_OUT"
+                # 确认走统一的 tui_confirm (项目约定 回车即同意) 变更内容已经完整显示在上面 之后可随时恢复
+                if tui_confirm "以上是将要修改的系统参数。确认后才会修改，之后可随时恢复。"; then
+                    _tui_do resource_protect_enable --yes
+                    printf '%s\n' "$TUI_OUT"
+                    _tui_page
+                fi
+                ;;
+            poff) _tui_need_root || continue; _tui_clear; _tui_header "关闭系统级保护"; _tui_do resource_protect_disable; _tui_page ;;
+        esac
+        [ "${TUI_EOF:-0}" != 1 ] || return 0
+    done
+}
+
 # Manager 自更新: 选择 更新 就是确认, 只更新 Manager 本身, 实际升级由 manager_cli update 复用现有安装器完成
 # 成功后当前 TUI 进程仍是旧代码, 所以提示重新运行 apm 并退出, 避免误以为已经进入新版
 _tui_manager_confirm_update() { # 目标版本
@@ -2858,6 +2969,7 @@ _tui_type_label() {
         hysteria2) printf 'Hysteria2' ;;
         tuic) printf 'TUIC' ;;
         shadowsocks) printf 'Shadowsocks' ;;
+        vless) printf 'VLESS（REALITY）' ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -2904,6 +3016,11 @@ _tui_exit_parts() { # FILE
 # 列表里的实例卡片 (两到三行)
 _tui_inst_card() { # FILE
     local _d
+    if ! _sb_type_valid "$(kv_get "$1" type)"; then
+        printf '%s  类型 %s\n' "$(kv_get "$1" id)" "$(kv_get "$1" type)"
+        printf '  ! 本版本不认识该类型，不管理它，也会拒绝所有重新生成配置的写操作（升级 APM 或删除该实例）\n'
+        return 0
+    fi
     printf '%s  %s  监听端口 %s  %s\n' "$(kv_get "$1" id)" "$(_tui_type_label "$(kv_get "$1" type)")" "$(_tui_listen_port_text "$1")" "$(_tui_inst_state "$1")"
     _tui_exit_parts "$1"
     if [ -n "$TUI_X_NAME" ]; then
@@ -2930,7 +3047,8 @@ _tui_add_menu() {
     tui_choose "anytls|AnyTLS
 hysteria2|Hysteria2
 tuic|TUIC
-shadowsocks|Shadowsocks" "返回"
+shadowsocks|Shadowsocks
+vless|VLESS（REALITY + Vision）" "返回"
     [ "$TUI_KEY" = back ] || _tui_add_instance "$TUI_KEY"
 }
 
@@ -2944,6 +3062,14 @@ _tui_count_instances() {
     done
     TUI_N_TOTAL=$_t
     TUI_N_ON=$_e
+}
+
+# 版本线上游维护状态 一行 没有该线信息时不显示 (本机常量表 不联网)
+_tui_singbox_line_status() {
+    local _l
+    _l=$(core_singbox_line_status "${CF_VERSION_EXACT:-}")
+    [ -n "$_l" ] || _l=$(core_singbox_line_status "${CF_VERSION_REPORTED:-}")
+    [ -z "$_l" ] || printf '版本线：%s\n' "$_l"
 }
 
 tui_singbox_menu() {
@@ -2964,6 +3090,7 @@ tui_singbox_menu() {
                 printf '管理：已接管\n'
                 printf '版本：%s\n' "${CF_VERSION_REPORTED:-未知}"
                 _tui_release_line
+                _tui_singbox_line_status
                 printf '\n'
                 _any=0
                 for _f in $(state_list_confs "$(state_instances_dir)"); do
@@ -3063,6 +3190,16 @@ _tui_add_instance() { # 协议
             [ -z "$TUI_IN" ] || set -- "$@" --server-name "$TUI_IN"
             ;;
     esac
+    if [ "$_t" = vless ]; then
+        tui_ask "REALITY 握手目标（需要支持 TLS 1.3 的真实站点域名，留空使用默认 $SB_REALITY_DEFAULT_HS）："
+        [ -z "$TUI_IN" ] || set -- "$@" --handshake-server "$TUI_IN"
+        tui_ask "UUID（留空自动生成）："
+        [ -z "$TUI_IN" ] || set -- "$@" --uuid "$TUI_IN"
+        printf '提示：REALITY 私钥与 short id 自动生成，私钥只保存在服务端\n'
+        _tui_do singbox_cli add "$_t" "$@"
+        _tui_page
+        return 0
+    fi
     if [ "$_t" = tuic ]; then
         tui_ask "UUID（留空自动生成）："
         [ -z "$TUI_IN" ] || set -- "$@" --uuid "$TUI_IN"
@@ -3094,6 +3231,7 @@ _tui_inst_header() { # FILE
     printf '状态：%s\n' "$(_tui_inst_state "$1")"
     printf '监听端口：%s\n' "$(_tui_listen_port_text "$1")"
     if _sb_type_tls "$_t"; then printf 'TLS 服务名（SNI）：%s\n' "$(kv_get "$1" tls.server_name)"; fi
+    if _sb_type_reality "$_t"; then printf 'REALITY 握手目标：%s:%s（服务名 %s）\n' "$(kv_get "$1" tls.handshake_server)" "$(kv_get "$1" tls.handshake_port)" "$(kv_get "$1" tls.server_name)"; fi
     _tui_exit_parts "$1"
     if [ -z "$TUI_X_NAME" ]; then
         printf '出口：直连\n'
@@ -3149,6 +3287,25 @@ _tui_inst_edit() { # ID KEY
             _pw=
             _tui_page
             ;;
+        handshake-server)
+            _tui_need_root || return 0
+            tui_ask "新的握手目标（域名，留空取消）："
+            [ -n "$TUI_IN" ] || return 0
+            _tui_do singbox_cli set "$1" handshake-server "$TUI_IN"
+            _tui_page
+            ;;
+        short-id)
+            _tui_need_root || return 0
+            tui_confirm "将自动生成新的 short id，旧 short id 的客户端会无法连接" || { _tui_pause; return 0; }
+            _tui_do singbox_cli set "$1" short-id --generate
+            _tui_page
+            ;;
+        reality-key)
+            _tui_need_root || return 0
+            tui_confirm "将自动生成新的 REALITY 密钥对，旧公钥的客户端会立即无法连接" || { _tui_pause; return 0; }
+            _tui_do singbox_cli set "$1" reality-key --generate
+            _tui_page
+            ;;
         method)
             _tui_need_root || return 0
             tui_ask "method（$SB_SS_METHODS，留空取消）："
@@ -3183,10 +3340,16 @@ tui_instance_menu() { # ID
 port|修改监听端口"
         if _sb_type_tls "$_t"; then _items="$_items
 server-name|修改 TLS 服务名（SNI）"; fi
+        if [ "$_t" = vless ]; then _items="$_items
+uuid|修改 UUID
+handshake-server|修改 REALITY 握手目标
+short-id|更换 short id
+reality-key|更换 REALITY 密钥对"; fi
         if [ "$_t" = tuic ]; then _items="$_items
 uuid|修改 UUID
 congestion-control|修改拥塞控制"; fi
-        if [ "$_t" = shadowsocks ]; then
+        if [ "$_t" = vless ]; then :
+        elif [ "$_t" = shadowsocks ]; then
             _items="$_items
 method|修改 method 与密钥"
         else
@@ -3205,7 +3368,7 @@ delete|删除实例"
                 if [ "$(kv_get "$_f" enabled)" = true ]; then _tui_do singbox_cli disable "$1"; else _tui_do singbox_cli enable "$1"; fi
                 _tui_done
                 ;;
-            port|server-name|congestion-control|uuid|password|method) _tui_inst_edit "$1" "$TUI_KEY" ;;
+            port|server-name|congestion-control|uuid|password|method|handshake-server|short-id|reality-key) _tui_inst_edit "$1" "$TUI_KEY" ;;
             policy) tui_policy_menu "$1" ;;
             export) tui_export_menu "$1" ;;
             delete)
@@ -3987,6 +4150,17 @@ more|更多导出选项"
 tui_main_menu() {
     local _extra _note
     _note=
+    # 首次检测 (只记录 不替用户选择) 与一次性初始选择: 还没有完成首次选择时只主动提示一次 之后只在主菜单提示一行
+    if command -v resource_auto_detect >/dev/null 2>&1 && [ "${APM_RESOURCE_AUTO:-1}" != 0 ]; then
+        resource_auto_detect passive >/dev/null 2>&1
+        if resource_pending_choice; then
+            if env_is_root && resource_should_prompt; then
+                tui_resource_choose
+            else
+                _note='资源管理：尚未完成首次选择，请进入 资源管理 页选择（只需一次）'
+            fi
+        fi
+    fi
     while :; do
         _tui_clear_hard
         _tui_header "Alpine Proxy Manager"
@@ -4001,14 +4175,15 @@ tui_main_menu() {
         if ! env_is_root; then _tui_warn "当前不是 root，只能查看，写操作不可用"; _extra=$((_extra + 1)); fi
         _tui_rule
         if [ -n "$_note" ]; then printf '%s\n' "$_note"; _note=; _extra=$((_extra + 1)); fi
-        # 清屏后提示符固定在第 20 行, 警告与提示各多一行
-        _tui_tick_init $((21 + _extra))
+        # 清屏后提示符固定在第 21 行, 警告与提示各多一行
+        _tui_tick_init $((23 + _extra))
         tui_choose "snell|Snell
 singbox|sing-box
 anytlsgw|AnyTLS Gateway
 status|状态与诊断
 log|日志
 manager|Manager 管理
+resource|资源管理
 ecn|ECN 管理" "退出"
         # 离开主菜单后立即停止刷新, 子菜单不受影响
         TUI_TICK_ON=0
@@ -4021,6 +4196,7 @@ ecn|ECN 管理" "退出"
             status) tui_status_menu ;;
             log) tui_log_menu ;;
             manager) tui_manager_menu ;;
+            resource) tui_resource_menu ;;
             ecn) tui_ecn_menu ;;
         esac
         TUI_TICK_ON=0
