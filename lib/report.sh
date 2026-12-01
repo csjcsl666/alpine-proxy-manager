@@ -156,8 +156,8 @@ _rpt_reality_diag() {
         fi
         # TCP 用官方 sing-box 的 tools connect 建立连接, 超时退出 124 表示连接已建立并保持
         if _bin=$(core_trusted_binary singbox 2>/dev/null) && command -v timeout >/dev/null 2>&1; then
-            _out=$(timeout 5 "$_bin" tools connect "$_hs:$_hp" < /dev/null 2>&1)
-            _rc=$?
+            # 花括号包住: busybox 的 shell 会为被超时终止的子进程打印 Terminated 到自己的标准错误
+            { _out=$(timeout 5 "$_bin" tools connect "$_hs:$_hp" < /dev/null 2>&1); _rc=$?; } 2>/dev/null
             case $_rc in
                 # coreutils 的 timeout 超时返回 124 busybox 返回 143 都表示连接已建立并保持
                 124|143|0) printf '  %s TCP：正常\n' "$_id" ;;

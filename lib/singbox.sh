@@ -379,8 +379,7 @@ _sb_reality_pair_check() { # PRIVATE PUBLIC
         return 2
     fi
     # 5 秒内握手成功后连接会一直保持, 超时退出码 124 就是配对成功 握手失败会立刻以 1 退出
-    _out=$(timeout 5 "$_bin" tools connect "127.0.0.1:$_p3" -c "$_w/pair.json" -o probe < /dev/null 2>&1)
-    _rc=$?
+    { _out=$(timeout 5 "$_bin" tools connect "127.0.0.1:$_p3" -c "$_w/pair.json" -o probe < /dev/null 2>&1); _rc=$?; } 2>/dev/null
     kill "$_srv" 2>/dev/null
     wait "$_srv" 2>/dev/null
     rm -rf -- "$_w"
@@ -1363,10 +1362,10 @@ singbox_install() {
     _sb_say ""
     _sb_say "sing-box 安装完成并已验证"
     _sb_say "  release：$_tag (二进制自报 $SB_NEW_REPORTED)"
-    [ -z "$_auto" ] || _sb_say "  默认版本：首次安装按有效内存选择 ($_auto) 可用 sing-box install --release 标签 选择其他兼容版本 之后 sing-box update 保持当前版本 不会自动替换"
+    [ -z "$_auto" ] || _sb_say "  默认版本：首次安装按有效内存选择 ($_auto) 可用 sing-box install --release 标签 选择其他兼容版本 之后 sing-box update 会给出按内存档位的推荐版本 升级需要确认 不会静默降级 APM 自身的更新不会更换 Core"
     _sb_say "  配置：$SB_CONF (由实例生成, 请用 proxy-manager sing-box add 管理, 不要手工编辑)"
     _sb_say "  日志：$SB_LOG_DIR"
-    _sb_say "  添加实例：proxy-manager sing-box add anytls hysteria2 tuic 或 shadowsocks"
+    _sb_say "  添加实例：proxy-manager sing-box add anytls hysteria2 tuic shadowsocks 或 vless"
     env_probe_memory 2>/dev/null
     _a=$(core_singbox_mem_note "${ENV_MEM_LIMIT:-0}")
     [ -z "$_a" ] || _sb_say "$_a"
