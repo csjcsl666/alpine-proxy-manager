@@ -99,7 +99,7 @@ resource_adapter_singbox_fixed_remove() {
 resource_adapter_singbox_fixed_state() {
     local _f _v _env
     _f=$(_rsb_confd)
-    [ -f "$_f" ] && grep -qxF "$RSB_BEGIN" "$_f" || { printf 'sing-box 内存封顶：没有写入\n'; return 0; }
+    if ! { [ -f "$_f" ] && grep -qxF "$RSB_BEGIN" "$_f"; }; then printf 'sing-box 内存封顶：没有写入\n'; return 0; fi
     _v=$(sed -n 's/^export GOMEMLIMIT=//p' "$_f" | head -n 1)
     core_discover singbox
     if [ -n "${CF_PID:-}" ] && [ -r "$(env_path "/proc/$CF_PID/environ")" ]; then

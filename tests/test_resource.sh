@@ -152,7 +152,7 @@ for mb in 128 256 2048; do
     assert_eq "$mb MiB: 没有调用 lowmem" 0 "$(grep -c . "$STUBLOG")"
     assert_fail "$mb MiB: 没有写内存封顶" test -e "$(CONFD)"
     assert_ok "$mb MiB: 待初始选择" resource_pending_choice
-    assert_eq "$mb MiB: 首次检测已记录" done "$(kv_get "$(CONF)" first_detect)"
+    assert_eq "$mb MiB: 首次检测已记录" "done" "$(kv_get "$(CONF)" first_detect)"
 done
 # 小于 64 MiB: 不启用 提示低于支持档位
 ready h59 59
@@ -241,6 +241,7 @@ assert_eq "被动检测不调用 lowmem" 0 "$(grep -c . "$STUBLOG")"
 assert_ok "被动检测后待初始选择" resource_pending_choice
 # 非 root 不写记录
 ready p2 100
+# shellcheck disable=SC2329 # 被被测代码间接调用 (覆盖库函数)
 env_is_root() { return 1; }
 resource_auto_detect install >/dev/null 2>&1
 assert_fail "非 root 不写记录" test -e "$(CONF)"
@@ -293,6 +294,7 @@ assert_fail "完成后不再待选择" resource_pending_choice
 LOG0=$(cat "$(RLOG)")
 apm_version_real=$(apm_version)
 for v in 1.0.1 1.1.0 2.0.0 2.0.1 3.0.0; do
+    # shellcheck disable=SC2329 # 被被测代码间接调用 (覆盖库函数)
     apm_version() { printf '%s' "$v"; }
     assert_fail "升级到 $v 不再待选择" resource_pending_choice
     assert_fail "升级到 $v 不再提示" resource_should_prompt
@@ -302,6 +304,7 @@ for v in 1.0.1 1.1.0 2.0.0 2.0.1 3.0.0; do
     resource_auto_detect passive >/dev/null 2>&1
     assert_eq "升级到 $v 后仍是动态" dynamic "$(resource_mode)"
 done
+# shellcheck disable=SC2329 # 被被测代码间接调用 (覆盖库函数)
 apm_version() { printf '%s' "$apm_version_real"; }
 assert_eq "多次升级没有调用 lowmem" 0 "$(grep -c . "$STUBLOG")"
 assert_eq "多次升级没有新增日志" "$LOG0" "$(cat "$(RLOG)")"
@@ -309,14 +312,17 @@ assert_eq "多次升级没有新增日志" "$LOG0" "$(cat "$(RLOG)")"
 ready c2 64
 printf '2\n1\n' | resource_choose >/dev/null 2>&1
 assert_eq "选择静态" fixed "$(resource_mode)"
+# shellcheck disable=SC2329 # 被被测代码间接调用 (覆盖库函数)
 apm_version() { printf '9.9.9'; }
 resource_cli choose --if-pending >/dev/null 2>&1; resource_auto_detect passive >/dev/null 2>&1
 assert_eq "升级后仍是静态" fixed "$(resource_mode)"
 assert_ok "升级后封顶仍在" test -f "$(CONFD)"
+# shellcheck disable=SC2329 # 被被测代码间接调用 (覆盖库函数)
 apm_version() { printf '%s' "$apm_version_real"; }
 ready c3 64
 printf '3\n' | resource_choose >/dev/null 2>&1
 assert_eq "选择关闭" off "$(resource_mode)"
+# shellcheck disable=SC2329 # 被被测代码间接调用 (覆盖库函数)
 apm_version() { printf '9.9.9'; }
 resource_cli choose --if-pending >/dev/null 2>&1; resource_auto_detect passive >/dev/null 2>&1; resource_auto_detect install >/dev/null 2>&1
 assert_eq "升级后仍是关闭" off "$(resource_mode)"
@@ -570,7 +576,7 @@ OUT=$(APM_RESOURCE_AUTO=1 "$PM" sing-box install 2>&1)
 assert_eq "install 成功" 0 $?
 assert_contains "2 GiB 安装后提示尚未选择" "$OUT" "尚未选择"
 assert_eq "不自动开启" unset "$(kv_get "$(CONF)" mode)"
-assert_eq "首次检测完成" done "$(kv_get "$(CONF)" first_detect)"
+assert_eq "首次检测完成" "done" "$(kv_get "$(CONF)" first_detect)"
 OUT=$("$PM" resource status 2>&1)
 assert_eq "resource status" 0 $?
 assert_contains "状态页提示待初始选择" "$OUT" "尚未完成首次选择"

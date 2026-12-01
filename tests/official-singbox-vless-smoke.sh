@@ -18,6 +18,8 @@ mkdir -p "$W/www"
 APM_SYSROOT=$W/root
 export APM_SYSROOT
 PIDS=
+PID_hs=
+PID_server=
 cleanup() { for p in $PIDS; do kill "$p" 2>/dev/null; done; }
 trap 'cleanup; t_exit' EXIT
 start() { # 名称 参数...
@@ -29,7 +31,7 @@ start() { # 名称 参数...
 waitport() { # 端口
     _i=0
     while [ "$_i" -lt 50 ]; do
-        (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return 0
+        python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1).close()' "$1" 2>/dev/null && return 0
         sleep 0.2
         _i=$((_i + 1))
     done
@@ -100,20 +102,20 @@ assert_ok "官方 check 通过 (APM 导出的客户端配置)" "$BIN" check -c "
 assert_not_contains "客户端导出不含私钥" "$(cat "$W/client.json")" "$PRIV"
 start client "$BIN" run -c "$W/client.json"
 waitport 28100 || { cat "$W/client.log" >&2; echo "客户端没有启动" >&2; exit 1; }
-PX="-x http://127.0.0.1:28100"
+via() { curl -sf -x http://127.0.0.1:28100 "$@"; }
 
 # 真实 REALITY 握手加双向数据
-R=$(curl -sf -m 30 $PX http://127.0.0.1:28080/blob | sha256sum | awk '{ print $1 }')
+R=$(via -m 30 http://127.0.0.1:28080/blob | sha256sum | awk '{ print $1 }')
 assert_eq "下载 10 MiB 内容一致 (经 REALITY Vision)" "$BLOB_SHA" "$R"
-R=$(curl -sf -m 30 $PX --data-binary @"$W/www/blob" -H 'Content-Type: application/octet-stream' http://127.0.0.1:28080/up)
+R=$(via -m 30 --data-binary @"$W/www/blob" -H 'Content-Type: application/octet-stream' http://127.0.0.1:28080/up)
 assert_eq "上传 10 MiB 服务端收到的长度与哈希一致" "10485760 $BLOB_SHA" "$R"
 n=0; i=0
-while [ "$i" -lt 20 ]; do curl -sf -m 10 $PX http://127.0.0.1:28080/ >/dev/null && n=$((n + 1)); i=$((i + 1)); done
+while [ "$i" -lt 20 ]; do via -m 10 http://127.0.0.1:28080/ >/dev/null && n=$((n + 1)); i=$((i + 1)); done
 assert_eq "连续 20 次新连接全部成功" 20 "$n"
 # 注意 不能用不带参数的 wait, 它会等待本脚本启动的 sing-box 后台进程
 JOBS=
 for i in 1 2 3 4 5 6 7 8; do
-    curl -sf -m 20 $PX http://127.0.0.1:28080/blob -o "$W/par.$i" &
+    via -m 20 http://127.0.0.1:28080/blob -o "$W/par.$i" &
     JOBS="$JOBS $!"
 done
 n=0
@@ -130,31 +132,31 @@ badclient() { # 名称 UUID 公钥 SID 端口
     waitport "$5" || return 1
     curl -sf -m 8 -x "http://127.0.0.1:$5" http://127.0.0.1:28080/ >/dev/null 2>&1
 }
-badclient sid "$UU" "$PUB" 0000000000000000 28101
-assert_eq "错误的 short id 无法使用代理" 1 "$([ $? -eq 0 ] && echo 0 || echo 1)"
+if badclient sid "$UU" "$PUB" 0000000000000000 28101; then _r=0; else _r=1; fi
+assert_eq "错误的 short id 无法使用代理" 1 "$_r"
 OTHER=$("$BIN" generate reality-keypair | sed -n 's/^PublicKey: //p')
-badclient pbk "$UU" "$OTHER" "$SID" 28102
-assert_eq "错误的公钥无法使用代理" 1 "$([ $? -eq 0 ] && echo 0 || echo 1)"
-badclient uuid 11111111-2222-4333-8444-555555555555 "$PUB" "$SID" 28103
-assert_eq "错误的 UUID 无法使用代理" 1 "$([ $? -eq 0 ] && echo 0 || echo 1)"
+if badclient pbk "$UU" "$OTHER" "$SID" 28102; then _r=0; else _r=1; fi
+assert_eq "错误的公钥无法使用代理" 1 "$_r"
+if badclient uuid 11111111-2222-4333-8444-555555555555 "$PUB" "$SID" 28103; then _r=0; else _r=1; fi
+assert_eq "错误的 UUID 无法使用代理" 1 "$_r"
 # 主动探测: 普通 TLS 客户端连服务端口, 看到的是握手目标的证书 (CN hs.local), 不是任何代理特征
 CN=$(echo | openssl s_client -connect 127.0.0.1:28443 -servername hs.local -tls1_3 2>/dev/null | openssl x509 -noout -subject 2>/dev/null)
 assert_contains "未认证的探测被转发到握手目标" "$CN" "hs.local"
 # 握手目标不可达: 已有连接不受影响, 新连接失败, 目标恢复后新连接恢复
-curl -sf -m 30 $PX http://127.0.0.1:28080/blob -o "$W/long.out" &
+via -m 30 http://127.0.0.1:28080/blob -o "$W/long.out" &
 LONG=$!
 sleep 0.3
 kill "$PID_hs" 2>/dev/null
 sleep 1
-curl -sf -m 8 $PX http://127.0.0.1:28080/ >/dev/null 2>&1
-assert_eq "握手目标不可达时新连接失败" 1 "$([ $? -eq 0 ] && echo 0 || echo 1)"
+if via -m 8 http://127.0.0.1:28080/ >/dev/null 2>&1; then _r=0; else _r=1; fi
+assert_eq "握手目标不可达时新连接失败" 1 "$_r"
 wait "$LONG"
 assert_eq "已建立的连接不受握手目标故障影响" "$BLOB_SHA" "$(sha256sum "$W/long.out" | awk '{ print $1 }')"
 start hs "$BIN" run -c "$W/hs.json"
 waitport 28444
 sleep 1
-curl -sf -m 15 $PX http://127.0.0.1:28080/ >/dev/null 2>&1
-assert_eq "握手目标恢复后新连接恢复" 0 $?
+if via -m 15 http://127.0.0.1:28080/ >/dev/null 2>&1; then _r=0; else _r=1; fi
+assert_eq "握手目标恢复后新连接恢复" 0 "$_r"
 
 
 # 配对核对: 用官方 sing-box 在本机做真实 REALITY 握手来核对私钥与公钥 (官方没有推导公钥的命令)

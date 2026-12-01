@@ -328,7 +328,7 @@ _sb_reality_pair_check() { # PRIVATE PUBLIC
     fi
     _snell_ensure_staging || { printf '无法创建临时目录'; return 2; }
     _w=$SNELL_STAGING/pair
-    mkdir -p -- "$_w" && chmod 700 -- "$_w" || { printf '无法创建临时目录'; return 2; }
+    if ! { mkdir -p -- "$_w" && chmod 700 -- "$_w"; }; then printf '无法创建临时目录'; return 2; fi
     _try=0
     while [ "$_try" -lt 20 ]; do
         _p1=$((41000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' \n') % 18000))

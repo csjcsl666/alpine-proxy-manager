@@ -118,6 +118,7 @@ bad "server_name 无效" 's/^tls.server_name=.*/tls.server_name=bad name/'
 bad "flow 被改成别的值" 's/^transport.flow=.*/transport.flow=xtls-rprx-direct/'
 bad "缺少 flow" '/^transport.flow=/d'
 bad "tls.mode 不是 reality" 's/^tls.mode=.*/tls.mode=self-signed/'
+# shellcheck disable=SC2016 # $a 是 sed 的 追加 命令 不是 shell 变量
 bad "不允许 public.sni" '$a public.sni=other.example.com'
 bad "端口低于 1025" 's/^listen_port=.*/listen_port=443/'
 rm -f "$G/Bad-01.conf"
