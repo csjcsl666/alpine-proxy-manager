@@ -88,10 +88,24 @@ report_doctor() {
         fi
     done
 
+    _rpt_instance_problems
     _rpt_config_drift
     _rpt_reality_diag
 
     [ "$_fails" -eq 0 ]
+}
+
+# 实例问题 (只读): 配置无效 或 与其他实例端口冲突 doctor 与 sing-box status 共用 _sb_instance_problems
+_rpt_instance_problems() { # [status 时缩进两格]
+    local _p _ind
+    core_discover singbox
+    [ "$CF_INSTALLED" = yes ] && [ "$CF_MANAGED" = yes ] || return 0
+    _p=$(_sb_instance_problems)
+    [ -n "$_p" ] || return 0
+    _ind=
+    [ "${1:-}" != status ] || _ind='  '
+    printf '%s\n' "$_p" | awk -F'\t' -v ind="$_ind" '{ print ind "实例问题：警告 实例 " $1 " " $2 }'
+    printf '%s实例问题：这些实例会让 sing-box 在重启或更新时无法启动 请先修复 (sing-box set / delete) 再重启或更新\n' "$_ind"
 }
 
 # 运行配置与实例不一致 (只读): 已启用实例没有对应的入站, 典型成因是旧版 APM 降级后重新生成配置丢弃了不认识的实例
@@ -551,6 +565,7 @@ report_singbox_status() {
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
     _rpt_service_line
     _rpt_listeners
+    _rpt_instance_problems status
     _rpt_notes
 }
 

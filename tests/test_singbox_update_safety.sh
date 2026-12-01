@@ -158,7 +158,7 @@ sed -i 's/^id=.*/id=Bad-01/; s/^name=.*/name=Bad-01/; s/^listen_port=.*/listen_p
 BIN0=$(cksum < "$(BIN)"); CF0=$(cfgsum); : > "$K/dl.log"; : > "$K/calls"
 OUT=$("$PM" sing-box update --force 2>&1)
 assert_eq "实例文件损坏时更新被拒绝" 1 $?
-assert_contains "指出损坏的实例文件" "$OUT" "Bad-01.conf"
+assert_contains "指出损坏的实例文件" "$OUT" "实例 Bad-01"
 assert_contains "说明原因与出路" "$OUT" "请先修复或用 sing-box delete 删除后再更新"
 assert_eq "拒绝时没有下载" 0 "$(wc -l < "$K/dl.log" | tr -d ' ')"
 assert_eq "拒绝时没有停服务" 0 "$(count_calls stop)"
@@ -169,7 +169,7 @@ assert_ok "拒绝后仍运行" running
 : > "$K/calls"
 OUT=$("$PM" sing-box restart 2>&1)
 assert_eq "实例文件损坏时重启被拒绝" 1 $?
-assert_contains "重启拒绝指出损坏的实例文件" "$OUT" "Bad-01.conf"
+assert_contains "重启拒绝指出损坏的实例文件" "$OUT" "实例 Bad-01"
 assert_contains "重启拒绝说明出路" "$OUT" "请先修复或用 sing-box delete 删除后再重启"
 assert_eq "拒绝重启时没有调用 restart" 0 "$(count_calls restart)"
 assert_ok "拒绝重启后仍运行" running

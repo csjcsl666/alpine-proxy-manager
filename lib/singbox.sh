@@ -1789,7 +1789,7 @@ singbox_add() {
 }
 
 singbox_list() {
-    local _f _any _st
+    local _f _any _st _pm
     core_discover singbox
     _any=0
     printf 'sing-box 实例\n'
@@ -1802,6 +1802,8 @@ singbox_list() {
         if [ "$(kv_get "$_f" enabled)" = true ]; then
             _st=启用
             _sb_inst_listening "$_f" && _st="启用, 监听中"
+            _pm=$(_sb_instance_problems | awk -F'\t' -v i="$(kv_get "$_f" id)" '$1 == i { print $2; exit }')
+            [ -z "$_pm" ] || _st="启用, ! $_pm"
         else
             _st=禁用
         fi
@@ -2707,19 +2709,12 @@ _sb_recover_interrupted() {
 # 更新前: 已知类型的启用实例必须自身有效 否则更新后的健康检查会拿无效端口去等监听 把一次正常的更新误判为失败并回滚
 # 不认识的类型不在这里处理 (更新不会重新生成配置 它们按降级保护规则管理)
 _sb_update_precheck_instances() { # [操作名 默认 更新]
-    local _f _bad _out _verb
+    local _p _verb
     _verb=${1:-更新}
-    _bad=0
-    for _f in $(state_list_confs "$(state_instances_dir)"); do
-        [ "$(kv_get "$_f" enabled)" = true ] || continue
-        _sb_type_valid "$(kv_get "$_f" type)" || continue
-        if ! _out=$(sb_instance_validate "$_f" 2>&1); then
-            _bad=1
-            printf '%s\n' "$_out" | sed 's/^/  /' >&2
-        fi
-    done
-    if [ "$_bad" = 1 ]; then
-        apm_err "存在无效的实例文件 (见上), ${_verb}会把它们的端口当作必须监听并误判失败 请先修复或用 sing-box delete 删除后再${_verb} 没有改动任何文件"
+    _p=$(_sb_instance_problems)
+    if [ -n "$_p" ]; then
+        printf '%s\n' "$_p" | awk -F'\t' '{ print "  实例 " $1 ": " $2 }' >&2
+        apm_err "存在有问题的实例 (见上), ${_verb}会把它们的端口当作必须监听并误判失败 请先修复或用 sing-box delete 删除后再${_verb} 没有改动任何文件"
         return 1
     fi
     return 0
@@ -2894,6 +2889,36 @@ singbox_uninstall() {
     else
         _sb_say "已保留: 配置 $SB_ETC (含证书), 日志 $SB_LOG_DIR, 实例定义, 用户 $SB_USER (重新安装会沿用, sing-box uninstall --purge 才会删除)"
     fi
+}
+
+# 实例问题的唯一来源 (list status doctor TUI 与更新前预检都用它, 各界面报告同一组事实)
+# 只看已启用且类型已知的实例 每行 实例ID<TAB>原因, 没有问题则无输出
+#   配置无效: 单个实例文件校验失败 (取第一条原因 去掉文件路径)
+#   端口冲突: 与另一个已启用实例在同一传输层 同一端口 地址重叠 (手工编辑实例文件才会出现 add 与 set 会拒绝) 两个实例各报一次
+_sb_instance_problems() { # [DIR 默认正式实例目录]
+    local _d _f _id _t _pr _o _msg
+    _d=${1:-$(state_instances_dir)}
+    for _f in $(state_list_confs "$_d"); do
+        [ "$(kv_get "$_f" enabled)" = true ] || continue
+        _t=$(kv_get "$_f" type)
+        _sb_type_valid "$_t" || continue
+        _id=$(kv_get "$_f" id)
+        if ! _msg=$(sb_instance_validate "$_f" 2>&1); then
+            printf '%s\t配置无效 (%s)\n' "${_id:-${_f##*/}}" "$(printf '%s' "$_msg" | head -n 1 | sed 's/^[^:]*: //')"
+            continue
+        fi
+        for _pr in $(_sb_type_protos "$_t"); do
+            for _o in $(state_list_confs "$_d"); do
+                [ "$_o" != "$_f" ] || continue
+                [ "$(kv_get "$_o" enabled)" = true ] || continue
+                _sb_type_valid "$(kv_get "$_o" type)" || continue
+                _sb_type_has_proto "$(kv_get "$_o" type)" "$_pr" || continue
+                [ "$(kv_get "$_o" listen_port)" = "$(kv_get "$_f" listen_port)" ] || continue
+                _sb_addr_overlap "$(kv_get "$_o" listen)" "$(kv_get "$_f" listen)" || continue
+                printf '%s\t与实例 %s 的 %s 端口 %s 冲突\n' "$_id" "$(kv_get "$_o" id)" "$(_sb_proto_label "$_pr")" "$(kv_get "$_f" listen_port)"
+            done
+        done
+    done
 }
 
 # 运行配置与实例不一致的检测 (只读): 启用的已知类型实例在 config.json 里没有对应的入站
