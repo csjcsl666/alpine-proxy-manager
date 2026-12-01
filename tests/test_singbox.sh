@@ -372,7 +372,7 @@ new_s u1
 : > "$K/dl.log"
 OUT=$("$PM" sing-box update 2>&1)
 assert_eq "同版本 update 成功" 0 $?
-assert_contains "同版本 update 提示" "$OUT" "已经是目标版本"
+assert_contains "同版本 update 提示" "$OUT" "已经是当前推荐版本"
 assert_eq "同版本 update 没有停服务" 000 "$(count_calls stop)$(count_calls restart)$(count_calls start)"
 assert_eq "同版本 update 没有下载" 0 "$(wc -l < "$K/dl.log" | tr -d ' ')"
 BIN1=$(cksum < "$A/usr/local/bin/sing-box")
@@ -427,7 +427,7 @@ assert_eq "失败后元数据不变" "$OLDMETA" "$(cat "$(META)")"
 assert_ok "失败后仍运行" running
 use_sha "$SHA_DEF"
 touch "$K/fail_stop-sing-box"
-OUT=$("$PM" sing-box update --force 2>&1)
+OUT=$("$PM" sing-box update --force --yes 2>&1)
 assert_eq "update stop 失败返回 1" 1 $?
 assert_contains "update stop 失败提示" "$OUT" "停止 sing-box 失败"
 rm -f "$K/fail_stop-sing-box"
