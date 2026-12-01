@@ -5,12 +5,16 @@
 # 全部在 127.0.0.1 上完成, 不开放任何公网端口, 不属于 tests/run.sh
 set -eu
 
-VER=${1:-1.13.14}
+VER=${1:-1.14.6}
 HERE=$(cd "$(dirname "$0")" && pwd)
 case "$VER/$(uname -m)" in
     1.13.14/x86_64) SHA=d5b46de6498427bccfeb87dbafcde4dbefdfe35680020d07d286ad915f0bfb34; ARCH=amd64 ;;
     1.13.14/aarch64) SHA=edec18488af35a93cf8b362063146fdd7b557ef9862710ee77a1f4adb5c70118; ARCH=arm64 ;;
     1.14.2/x86_64) SHA=8f6cb4bcf94d2b33c65d52e0d5b142db29a938336f1ff7267f397ac3758fc297; ARCH=amd64 ;;
+    1.14.6/x86_64) SHA=002ddb6a750f9de0b4d3b6bfc57e4df1e94a14462754e9f3475ed3d2df95f0ab; ARCH=amd64 ;;
+    1.14.6/aarch64) SHA=60c04cc75eabc33a5fa4ca48ec2a73b6276be7e2d295615cc16f516efaec0f8a; ARCH=arm64 ;;
+    1.13.21/x86_64) SHA=8864abb3b72a6b404445a8c25183c79cfa44a80def0d775ac79578e74fb980e7; ARCH=amd64 ;;
+    1.13.21/aarch64) SHA=5cf4d77d21101a6f20ada0debb8a137dbb380e2c1e503abc33e1d307216fa9c1; ARCH=arm64 ;;
     *) echo "没有内置的校验和: $VER $(uname -m)" >&2; exit 1 ;;
 esac
 ASSET="sing-box-$VER-linux-$ARCH-musl.tar.gz"

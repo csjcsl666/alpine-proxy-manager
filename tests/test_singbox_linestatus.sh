@@ -26,6 +26,12 @@ fi
 new_s ls1
 "$PM" sing-box install >/dev/null 2>&1
 OUT=$("$PM" sing-box info 2>&1)
-assert_contains "info 显示版本线 (默认 1.13.14)" "$OUT" "版本线：1.13 线 官方已停止更新"
+assert_contains "info 显示版本线 (默认 1.14.6 维护中)" "$OUT" "版本线：1.14 线 官方维护中"
+# 仍可选择的 1.13 线 (D176 保留版本选择能力)
+new_s ls2
+use_sha "$SHA_D"
+"$PM" sing-box install --release v1.13.14 >/dev/null 2>&1
+OUT=$("$PM" sing-box info 2>&1)
+assert_contains "info 显示版本线 (选择 1.13.14)" "$OUT" "版本线：1.13 线 官方已停止更新"
 assert_contains "info 显示落后个数" "$OUT" "落后该线最后版本 7 个补丁版本"
 t_done

@@ -3146,7 +3146,11 @@ uninstall|卸载"
             log) _tui_log singbox ;;
             update)
                 _tui_need_root || continue
-                _tui_do singbox_cli update
+                # 先看推荐 (按有效内存) 有版本变化时明确确认才执行 当前高于推荐不会降级
+                _tui_do singbox_cli update --plan
+                if [ "${TUI_RC:-0}" = 10 ] && tui_confirm "将按推荐版本更新 sing-box 先用新二进制检查当前配置 失败自动回滚"; then
+                    _tui_do singbox_cli update --yes
+                fi
                 _tui_page
                 ;;
             uninstall) _tui_singbox_uninstall ;;

@@ -21,7 +21,7 @@ OUT=$("$PM" sing-box install 2>&1)
 RC=$?
 assert_eq "install 成功" 0 "$RC"
 assert_contains "install 输出完成" "$OUT" "sing-box 安装完成并已验证"
-assert_contains "install 输出 release" "$OUT" "release：v1.13.14 (二进制自报 1.13.14)"
+assert_contains "install 输出 release" "$OUT" "release：v1.14.6 (二进制自报 1.14.6)"
 assert_eq "二进制是 ELF" elf "$(core_file_kind "$A/usr/local/bin/sing-box")"
 assert_eq "二进制权限" 755 "$(stat -c %a "$A/usr/local/bin/sing-box")"
 assert_eq "配置根权限" 750 "$(stat -c %a "$A/etc/sing-box")"
@@ -46,8 +46,8 @@ assert_ok "用户创建标记" test -f "$A/etc/sing-box/.apm-created-user"
 assert_contains "用户已创建" "$(cat "$A/etc/passwd")" "sing-box:x:"
 assert_eq "元数据 managed" true "$(kv_get "$(META)" managed)"
 assert_eq "元数据 core" singbox "$(kv_get "$(META)" core)"
-assert_eq "元数据 exact_release" v1.13.14 "$(kv_get "$(META)" exact_release)"
-assert_eq "元数据 reported_version" 1.13.14 "$(kv_get "$(META)" reported_version)"
+assert_eq "元数据 exact_release" v1.14.6 "$(kv_get "$(META)" exact_release)"
+assert_eq "元数据 reported_version" 1.14.6 "$(kv_get "$(META)" reported_version)"
 assert_eq "元数据 binary_path" /usr/local/bin/sing-box "$(kv_get "$(META)" binary_path)"
 assert_eq "元数据 config_path" /etc/sing-box/config.json "$(kv_get "$(META)" config_path)"
 assert_eq "元数据 config_root" /etc/sing-box "$(kv_get "$(META)" config_root)"
@@ -56,12 +56,12 @@ assert_eq "元数据 log_dir" /var/log/sing-box "$(kv_get "$(META)" log_dir)"
 assert_eq "元数据 created_user" yes "$(kv_get "$(META)" created_user)"
 assert_eq "元数据权限" 600 "$(stat -c %a "$(META)")"
 assert_eq "压缩包已删除, staging 已清理" 0 "$(ls -A "$A/var/tmp" | wc -l | tr -d ' ')"
-assert_contains "下载地址" "$(cat "$K/dl.log")" "/v1.13.14/sing-box-1.13.14-linux-amd64-musl.tar.gz"
+assert_contains "下载地址" "$(cat "$K/dl.log")" "/v1.14.6/sing-box-1.14.6-linux-amd64-musl.tar.gz"
 core_discover singbox
 assert_eq "发现: managed" yes "$CF_MANAGED"
 assert_eq "发现: 状态" running "$CF_STATE"
-assert_eq "发现: 精确发布来自元数据" v1.13.14 "$CF_VERSION_EXACT"
-assert_eq "发现: 自报版本" 1.13.14 "$CF_VERSION_REPORTED"
+assert_eq "发现: 精确发布来自元数据" v1.14.6 "$CF_VERSION_EXACT"
+assert_eq "发现: 自报版本" 1.14.6 "$CF_VERSION_REPORTED"
 assert_eq "发现: 服务进程" 33002 "$CF_PID"
 assert_eq "发现: 配置路径" /etc/sing-box/config.json "$CF_CONFIG"
 assert_eq "发现: 日志" /var/log/sing-box/error.log "$CF_LOG_ERR"
@@ -70,7 +70,7 @@ assert_contains "status: 运行中" "$out" "状态：运行中"
 assert_contains "status: 已接管" "$out" "Manager 部署, 已接管"
 out=$("$PM" sing-box info)
 assert_contains "info: 部署类型" "$out" "部署：Manager 部署"
-assert_contains "info: 精确发布" "$out" "版本：1.13.14 (二进制自报)"
+assert_contains "info: 精确发布" "$out" "版本：1.14.6 (二进制自报)"
 assert_contains "info: 版本来源" "$out" "服务：sing-box (OpenRC"
 assert_contains "info: 配置路径" "$out" "配置：/etc/sing-box/config.json"
 out=$("$PM" core list)
@@ -91,6 +91,7 @@ rm -f "$K/check_fail"
 
 # ---- 参数, 校验和 ----
 new_s i2
+use_sha "$SHA_D"
 OUT=$("$PM" sing-box install --release 1.13.14 2>&1)
 assert_eq "不带 v 的 release 被规范化" 0 $?
 assert_eq "元数据记录带 v 的标签" v1.13.14 "$(kv_get "$(META)" exact_release)"
@@ -362,7 +363,7 @@ assert_eq "broken 时 stop 允许" 0 $?
 "$PM" sing-box update >/dev/null 2>&1
 assert_eq "broken 时 update 允许并修复" 0 $?
 core_discover singbox
-assert_eq "update 修复后版本" 1.13.14 "$CF_VERSION_REPORTED"
+assert_eq "update 修复后版本" 1.14.6 "$CF_VERSION_REPORTED"
 
 # ---- update ----
 new_s u1
@@ -424,7 +425,7 @@ assert_eq "update sha256 不匹配拒绝" 1 $?
 assert_eq "失败后二进制不变" "$OLDBIN" "$(cksum < "$A/usr/local/bin/sing-box")"
 assert_eq "失败后元数据不变" "$OLDMETA" "$(cat "$(META)")"
 assert_ok "失败后仍运行" running
-use_sha "$SHA_D"
+use_sha "$SHA_DEF"
 touch "$K/fail_stop-sing-box"
 OUT=$("$PM" sing-box update --force 2>&1)
 assert_eq "update stop 失败返回 1" 1 $?

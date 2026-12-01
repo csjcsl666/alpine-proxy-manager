@@ -7,6 +7,8 @@ DL=$T_TMP/dl
 mk_dl_shim "$DL"
 mk_snell_zip "$ZIPS" v6.0.0 '2026-01-01 00:00:00.000000 [server_main] <NOTIFY> snell-server v6.0.0 (Aug  7 2026)'
 mk_snell_zip "$ZIPS" v6.0.0rc2 '2026-01-01 00:00:00.000000 [server_main] <NOTIFY> snell-server v6.0.0 (Aug  7 2026)'
+mk_sb_release "$ZIPS" 1.14.6; SHA_DEF=$SB_LAST_SHA
+mk_sb_release "$ZIPS" 1.13.21; SHA_LOW=$SB_LAST_SHA
 mk_sb_release "$ZIPS" 1.13.14; SHA_D=$SB_LAST_SHA
 mk_sb_release "$ZIPS" 1.14.2; SHA_N=$SB_LAST_SHA
 mk_sb_release "$ZIPS" 1.13.99 BADBIN-1.13.99; SHA_BAD=$SB_LAST_SHA
@@ -47,7 +49,7 @@ new_s() {
     APM_SB_DL_BASE=https://example.invalid/releases
     APM_SB_WAIT=1
     APM_SNELL_WAIT=1
-    APM_SB_SHA256=$SHA_D
+    APM_SB_SHA256=$SHA_DEF
     export APM_SYSROOT APM_FAKE_RC_DIR APM_EUID APM_ARCH APM_DOWNLOADER APM_TEST_ZIPS APM_TEST_DL_LOG APM_SB_DL_BASE APM_SB_WAIT APM_SNELL_WAIT APM_SB_SHA256
     unset APM_VAR APM_ETC APM_BACKUP_DIR APM_BACKUP_KEEP
 }

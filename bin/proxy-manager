@@ -55,10 +55,11 @@ usage() {
   anytls-gateway endpoint 线路ID或端口 [show | set 主机 端口 | clear | sni set 名称 | sni clear]
   anytls-gateway client 线路ID或端口 show [--secret] | secret | sing-box [--redacted] [--embed-cert] | url | qr
   sing-box status | info | log [N] | check            状态 事实 日志 配置检查
-  sing-box install [--release 标签]    下载官方 musl release 安装并启动 默认 v1.13.14
+  sing-box install [--release 标签]    下载官方 musl release 安装并启动 默认 v1.14.6
   sing-box start | stop | restart
   sing-box sync                        用现有实例重新生成运行配置 (实例与配置不一致时 例如旧版 APM 降级后丢失了入站) 走与修改相同的事务
-  sing-box update [标签] [--force]     更新二进制 先用新二进制检查当前配置 失败自动回滚
+  sing-box update [标签] [--force] [--yes]   更新二进制 不指定标签时按有效内存推荐版本 (低于 120 MiB 推荐 v1.13.21 否则 v1.14.6) 有变化时需要 --yes 确认 当前高于推荐不降级 指定标签按指定执行 先用新二进制检查当前配置 失败自动回滚
+  sing-box update --plan               只显示推荐与是否有变化 不改动任何文件
   sing-box uninstall [--purge]         卸载 默认保留配置 证书 日志与实例
   sing-box add anytls|hysteria2|tuic|shadowsocks|vless [--name ID] [--port N | --listen ADDR] [--password-stdin]
                 [--server-name 名 (TLS 协议)] [--uuid UUID --congestion-control cubic|new_reno|bbr (tuic)]
@@ -81,7 +82,10 @@ usage() {
   snell export surge | url             Surge 单行配置与 snell:// 分享链接 (含凭据)
   snell export info [--secret] | show [--secret] | secret   Snell 客户端信息 info 按需查询公网 IP 不需要先设置客户端连接地址 show 使用已设置的客户端连接地址 secret 显示 PSK --secret 在连接信息里直接给出 PSK
   lowmem status | detail | log [N]   网络与进程保护 (低内存环境, 针对 Snell, 默认关闭) 实时检测结果与各项是否生效 取证记录
-  resource status | mode dynamic|fixed|off | choose | protect plan|enable|disable | recover | log   资源管理 (APM 自身功能 首次安装时 64 到 128 MiB 自动开启动态 128 MiB 及以上由你选择 可随时切换或关闭并持久记录)
+  resource status | resource log                  资源管理 (APM 自身功能 首次安装时 60 到 128 MiB 自动开启动态 128 MiB 及以上由你选择 可随时切换或关闭并持久记录)
+  resource mode dynamic|fixed|off [--yes]         动态 (只观察与记录) 静态 (GOMEMLIMIT 实验性) 关闭
+  resource choose | resource recover              一次性初始选择 切换被中断后恢复
+  resource protect plan | protect enable [--yes] | protect disable   低内存保护 先预览再由管理员确认
   lowmem enable [--assume-own-netns] [--snell-sacrifice]   自动检测内存上限 TCP 缓冲 sshd 与 cgroup 只调整需要调整的项目 --assume-own-netns 声明独占网络命名空间 --snell-sacrifice 高级选项 OOM 时先终止 Snell
   lowmem disable   恢复原值 删除服务与设置文件
   ecn status | ecn set 0|1|2 | ecn off|active|passive | ecn restore   ECN 管理 查看 tcp_ecn 与 tcp_ecn_fallback 运行时切换 (只改运行时 不写 sysctl 配置) 恢复原值 用 ss -tie 检查已建立连接的实际协商

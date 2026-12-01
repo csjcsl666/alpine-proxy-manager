@@ -9,8 +9,33 @@
 t_load common environment state core model policy txn report client snell singbox sbhealth
 
 BIN=${1:-}
-[ -x "$BIN" ] || { echo "用法: $0 /path/to/sing-box" >&2; exit 2; }
 for c in curl python3 openssl; do command -v "$c" >/dev/null 2>&1 || { echo "缺少 $c" >&2; exit 2; }; done
+# 参数可以是二进制路径 也可以是版本号 (如 1.14.6) 版本号时下载官方 musl release 核对 sha256 (与其他官方 smoke 同一张表)
+case $BIN in
+    [0-9]*.[0-9]*.[0-9]*)
+        VER=$BIN
+        case "$VER/$(uname -m)" in
+            1.14.6/x86_64) SHA=002ddb6a750f9de0b4d3b6bfc57e4df1e94a14462754e9f3475ed3d2df95f0ab; ARCH=amd64 ;;
+            1.14.6/aarch64) SHA=60c04cc75eabc33a5fa4ca48ec2a73b6276be7e2d295615cc16f516efaec0f8a; ARCH=arm64 ;;
+            1.13.21/x86_64) SHA=8864abb3b72a6b404445a8c25183c79cfa44a80def0d775ac79578e74fb980e7; ARCH=amd64 ;;
+            1.13.21/aarch64) SHA=5cf4d77d21101a6f20ada0debb8a137dbb380e2c1e503abc33e1d307216fa9c1; ARCH=arm64 ;;
+            *) echo "没有内置的校验和: $VER $(uname -m)" >&2; exit 1 ;;
+        esac
+        DLD=$(mktemp -d)
+        trap 'rm -rf "$DLD"' EXIT
+        ASSET="sing-box-$VER-linux-$ARCH-musl.tar.gz"
+        n=1
+        while [ "$n" -le 3 ]; do
+            curl -sfL -m 120 -o "$DLD/sb.tgz" "https://github.com/SagerNet/sing-box/releases/download/v$VER/$ASSET" && break
+            n=$((n + 1)); sleep 3
+        done
+        [ "$(sha256sum "$DLD/sb.tgz" | awk '{ print $1 }')" = "$SHA" ] || { echo "sha256 不匹配" >&2; exit 1; }
+        tar -xzf "$DLD/sb.tgz" -C "$DLD" "sing-box-$VER-linux-$ARCH-musl/sing-box"
+        BIN=$DLD/sing-box-$VER-linux-$ARCH-musl/sing-box
+        chmod 755 "$BIN"
+        ;;
+esac
+[ -x "$BIN" ] || { echo "用法: $0 /path/to/sing-box 或版本号 (1.14.6 1.13.21)" >&2; exit 2; }
 echo "Core: $("$BIN" version | head -n 1)"
 
 W=$T_TMP/w

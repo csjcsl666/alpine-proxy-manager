@@ -23,7 +23,8 @@ setkb() { # MemTotal kB
     printf 'MemTotal: %s kB\nMemFree: 1000 kB\nMemAvailable: 1000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' "$1" > "$A/proc/meminfo"
     rm -f "$A/sys/fs/cgroup/memory.max"
 }
-setmem() { setkb $(($1 * 1024)); }
+# 内存档位也决定首次安装的默认 Core (D176 低于 120 MiB 用 v1.13.21 否则 v1.14.6) 模拟的发布包校验和跟着档位走
+setmem() { setkb $(($1 * 1024)); if [ "$1" -lt 120 ]; then use_sha "$SHA_LOW"; else use_sha "$SHA_DEF"; fi; }
 setevents() { # oom_kill max
     mkdir -p "$A/sys/fs/cgroup"
     printf '0::/\n' > "$A/proc/self/cgroup"

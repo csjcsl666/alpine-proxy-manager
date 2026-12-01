@@ -14,7 +14,7 @@ VLESS 只支持 TCP 加 REALITY 加 xtls-rprx-vision 这一种组合 不支持 W
 
 - 系统 仅 Alpine Linux 与 OpenRC 不支持 systemd 与其他发行版 自动测试在 Alpine 3.21 3.22 3.24 上运行 真实 VPS 验证过 3.21 其他版本没有验证
 - 架构 x86_64 已在真实 VPS 验证 sing-box 与 Snell 的官方二进制也提供 aarch64 构建 但没有在真机验证
-- Core Snell 与 sing-box 各自独立 可以只装一个 也可以都装 sing-box 默认 `v1.13.14` 同时测试了 `v1.14.2` Snell 默认 `v6.0.0` 正式版 (与此前的 `v6.0.0rc2` 是同一个二进制 哈希相同)
+- Core Snell 与 sing-box 各自独立 可以只装一个 也可以都装 sing-box 默认版本按首次安装时的实际有效内存分档 (低于 120 MiB 为 `v1.13.21` 达到 120 MiB 及以上为 `v1.14.6`) 所有档位都可以手动选择其他兼容版本 Snell 默认 `v6.0.0` 正式版 (与此前的 `v6.0.0rc2` 是同一个二进制 哈希相同)
 - 协议 AnyTLS Hysteria2 TUIC Shadowsocks VLESS (仅 TCP 加 REALITY 加 Vision)
 - 需要 root Alpine 小 VPS 通常没有 sudo 本项目不会自动提权
 
@@ -83,7 +83,7 @@ sh -c "$(wget -qO- https://raw.githubusercontent.com/csjcsl666/alpine-proxy-mana
 
 在交互式终端直接运行 `apm` 或 `apm tui` 完整命令 `proxy-manager` 与 `proxy-manager tui` 仍然保留 两者等价
 
-- 主菜单 Snell sing-box AnyTLS Gateway 状态与诊断 日志 Manager 管理 ECN 管理 数字选择 `0` 返回 主菜单的 `0` 退出 Snell 与 sing-box 是两个独立的 Core 各自直接进入
+- 主菜单 Snell sing-box AnyTLS Gateway 状态与诊断 日志 Manager 管理 资源管理 ECN 管理 数字选择 `0` 返回 主菜单的 `0` 退出 Snell 与 sing-box 是两个独立的 Core 各自直接进入
 - sing-box 页面直接列出全部协议实例 每个实例显示协议 监听端口 运行状态 绑定的 SOCKS5 出口和上游健康 菜单是 管理实例 添加实例 SOCKS5 出口 启停重启 日志 更新 诊断详情 卸载 实例页只管理协议本身 启用禁用 监听端口 密码 TLS server-name UUID 拥塞控制 method 客户端配置 目标访问限制 删除 不再提供修改监听地址 已有实例的监听地址原样保留 命令行仍然可以改 SOCKS5 出口管理集中在一处 管理 SOCKS5 服务器 分配实例出口 把全部实例当前的出口列出来 选一个实例再选服务器或 DIRECT 就完成 健康监控开关 不再需要手动检查配置 修改保存前和启动前都会自动校验 失败时显示原因并保持原配置 客户端连接地址在第一次导出客户端配置时才询问 已保存的地址原样保留 底层监听 socket 等技术信息在 诊断详情 里 启用或禁用协议实例在 sing-box 运行且还有其他启用的实例时会先提示需要重启 sing-box
 - Snell 菜单里的 `查看连接信息（含 PSK）` 直接显示地址 端口和 PSK 不再逐层确认 Manager 菜单提供 查看版本 检查更新 更新 Manager 检查环境 查看帮助
 - 界面以中文为主 协议与技术名词保持原名
@@ -239,6 +239,32 @@ apm lowmem disable                       # 恢复原值 删除服务与设置文
 - 修改范围 当前网络命名空间的 `tcp_rmem` `tcp_wmem` sshd 进程的 `oom_score_adj` 一个 OpenRC 服务 `apm-lowmem` 开机时重新应用 TCP 设置 原值保存在 `/var/lib/alpine-proxy-manager/lowmem.orig` 关闭时只在当前值仍等于 APM 设置值时写回 被别人改过的不覆盖
 - 卸载 Manager 不会自动恢复这些设置 先执行 `apm lowmem disable`
 
+## 资源管理
+
+APM 自身的系统级功能 主菜单一级入口 `资源管理` 不属于任何 Core 命令 任何 Core 安装成功后都做一次首次检测 没有适配层的 Core (目前是 Snell) 页面明确显示暂不支持
+
+```sh
+apm resource status                     # 当前模式 有效内存与档位 守护是否运行 最近事件
+apm resource mode dynamic|fixed|off     # 切换模式 (fixed 即静态) 先安全停止并恢复旧模式 再应用新模式
+apm resource choose                     # 一次性初始选择 (首次安装后)
+apm resource recover                    # 切换被中断时恢复
+apm resource protect plan               # 预览低内存保护的具体变更 不修改
+apm resource protect enable [--yes]     # 管理员确认后修改 TCP 缓冲与 sshd 的 oom_score_adj
+apm resource protect disable
+apm resource log
+```
+
+三种模式实际具备的能力
+
+| 模式 | 实际做什么 | 不做什么 |
+|---|---|---|
+| 动态 | 后台观察守护 只读 /proc 与 /sys 记录内存与 cgroup 的 oom_kill max 事件 状态分 正常 警告 危险 | 不是闭环自适应 不限制连接数 不改系统参数 不杀连接 不重启 Core 不改 nftables |
+| 静态 | sing-box 的 GOMEMLIMIT 写入 `/etc/conf.d/sing-box` 的带标记块 64 MiB 档 62.5 percent 128 MiB 档 70 percent 下次启动生效 实验性 | 只约束 Go 堆 不约束内核 socket 内存 不是连接数上限 不保证不 OOM 其他档位不设 |
+| 关闭 | 什么也不做 选择持久保存 更新 卸载 purge 重装 Core 都不覆盖 | |
+
+- 首次安装的策略 有效内存 60 MiB 到 128 MiB (不含) 自动开启动态 128 MiB 及以上不自动开启 提供一次性选择 低于 60 MiB 不自动启用 可手动开启 需要确认风险 全部按字节比较 标称 128 MB 实际约 122 MiB 仍自动开启动态 按实际有效内存判断 不使用商家标称规格
+- 本项目不给出任何连接数建议 容量数据来自受限 cgroup 模拟 不是真实 VPS 验证 动态闭环 (nftables 准入控制) 不在 1.0.0 只是后续可能的可选特权功能
+
 ## ECN 管理
 
 系统级功能 直接管理内核的 TCP ECN (显式拥塞通知) 参数与系统 TCP 连接状态 不依赖 sing-box Snell 或任何代理 Core 没有安装任何 Core 也可以使用 入口 `apm` 主菜单的 `ECN 管理` 命令行 `apm ecn`
@@ -291,14 +317,16 @@ proxy-manager anytls-gateway uninstall [--purge]
 ## sing-box
 
 ```sh
-proxy-manager sing-box install           # 下载官方 musl release 安装并启动 默认 v1.13.14
+proxy-manager sing-box install           # 下载官方 musl release 安装并启动 默认版本按有效内存分档 (低于 120 MiB v1.13.21 否则 v1.14.6)
 proxy-manager sing-box status | info | log [N] | check
 proxy-manager sing-box start | stop | restart
-proxy-manager sing-box update [标签] [--force]
+proxy-manager sing-box update [标签] [--force] [--yes]
+proxy-manager sing-box update --plan
 proxy-manager sing-box uninstall [--purge]
 ```
 
-- 默认 release 固定为 `v1.13.14` 不会自动取 latest 内置了该 release 的 sha256 其他 release 通过发布页的资产 digest 校验 都取不到就拒绝安装 选择 1.13.14 的依据是同一份 AnyTLS 配置空闲内存实测明显低于更新的 1.14.2
+- 默认 release 按首次安装时的实际有效内存字节数分档 低于 120 MiB (125829120 字节) 默认 `v1.13.21` 达到 120 MiB 及以上默认 `v1.14.6` 不会自动取 latest 120 MiB 是产品分档阈值 用来容纳商家十进制 MB 与系统二进制 MiB 的差异 (标称 128 MB 实际约 122 MiB 的机器默认 v1.14.6) 不是经过实验确定的安全容量边界 判断只用字节数 不用标称规格也不用四舍五入后的显示值 所有档位都可以用 `--release` 手动选择其他兼容版本 这个阈值与资源管理自动启用的阈值 (60 MiB 到不足 128 MiB) 是两个独立的定义 Core 版本选择与资源管理模式选择互不影响 内置了 v1.14.6 与 v1.13.21 等 release 的 sha256 其他 release 通过发布页的资产 digest 校验 都取不到就拒绝安装
+- 更新行为 APM 管理器自身的更新从不更换 Core 用户主动执行 `sing-box update` 不指定版本时 检测当前有效内存给出推荐版本 与当前版本不同且是升级时需要确认 (命令行加 `--yes` TUI 里确认) 当前版本高于推荐版本时不会静默降级 相同时明确提示已经是当前推荐版本 `sing-box update --plan` 只显示推荐不改动 指定版本标签时按指定执行 (降级会明确提示) 原有的先用目标二进制检查当前配置 失败回滚的保护都保留
 - 使用官方 musl 构建 压缩包约 24 MB 解压后的二进制约 68 MB 只解压 sing-box 一个文件并立即删除压缩包 磁盘上至少需要 256 MiB 空闲
 - 布局 二进制 `/usr/local/bin/sing-box` 配置 `/etc/sing-box/config.json` 证书 `/etc/sing-box/tls/` OpenRC `/etc/init.d/sing-box` 日志 `/var/log/sing-box/` 实例定义 `/etc/alpine-proxy-manager/instances/`
 - 配置由实例生成 请使用 `add` `set` 等命令或 TUI 不要手工编辑 `config.json` 每次变更都经官方 `sing-box check` 通过后才原子替换并重启 失败会恢复旧配置与服务

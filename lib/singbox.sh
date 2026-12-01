@@ -18,8 +18,18 @@
 # 退出码: 0 成功, 1 失败, 2 用法错误, 3 未实现, 4 被拒绝
 
 # 默认 release 的单一来源
-# 选择 1.13.14 而不是更新的 1.14.2 的依据: 同一份 AnyTLS 配置空闲 RSS 实测约 43 MB 对 60 MB, 见 research/SINGBOX-MANAGED.md
-SINGBOX_DEFAULT_RELEASE="v1.13.14"
+# 默认 Core 按首次安装时的实际有效内存分档 (D176 维护者 2026-12-02 决定)
+#   有效内存低于 120 MiB (按字节比较 125829120) 默认 v1.13.21
+#   有效内存达到 120 MiB 及以上 默认 v1.14.6
+#   阈值取 120 MiB 而不是 128 MiB 是为了容纳商家十进制 MB 与系统二进制 MiB 的差异 标称 128 MB 的机器实际约 122 MiB 应使用 v1.14.6
+#   这个阈值只决定 Core 的默认版本 与资源管理的自动启用策略 (60 MiB 以上 128 MiB 以下) 是两个独立的定义 不共用常量
+#   无法确定有效内存时按低档处理 (v1.13.21) 并在输出里说明
+# 只在首次安装 (sing-box install 没有 --release) 时使用 任何档位都可以用 --release 手动选择其他兼容版本
+# sing-box update 不带版本号时保持当前 release (只刷新) 绝不按内存档位自动替换已有 Core APM 自身更新也不触碰 Core
+# Core 版本选择与资源管理模式选择相互独立 互不影响
+SINGBOX_DEFAULT_RELEASE_LOW="v1.13.21"
+SINGBOX_DEFAULT_RELEASE_HIGH="v1.14.6"
+SINGBOX_DEFAULT_TIER_BYTES=125829120
 SINGBOX_DL_BASE_DEFAULT="https://github.com/SagerNet/sing-box/releases/download"
 SINGBOX_API_BASE_DEFAULT="https://api.github.com/repos/SagerNet/sing-box/releases/tags"
 SB_USER="sing-box"
@@ -84,6 +94,10 @@ _sb_known_sha256() {
         v1.13.14/arm64) printf 'edec18488af35a93cf8b362063146fdd7b557ef9862710ee77a1f4adb5c70118' ;;
         v1.14.2/amd64) printf '8f6cb4bcf94d2b33c65d52e0d5b142db29a938336f1ff7267f397ac3758fc297' ;;
         v1.14.2/arm64) printf '675297394f9430cebb72b3c48ba8bce0d6f7c750a9d68a8f7f88c515c8255cd1' ;;
+        v1.14.6/amd64) printf '002ddb6a750f9de0b4d3b6bfc57e4df1e94a14462754e9f3475ed3d2df95f0ab' ;;
+        v1.14.6/arm64) printf '60c04cc75eabc33a5fa4ca48ec2a73b6276be7e2d295615cc16f516efaec0f8a' ;;
+        v1.13.21/amd64) printf '8864abb3b72a6b404445a8c25183c79cfa44a80def0d775ac79578e74fb980e7' ;;
+        v1.13.21/arm64) printf '5cf4d77d21101a6f20ada0debb8a137dbb380e2c1e503abc33e1d307216fa9c1' ;;
     esac
 }
 
@@ -180,7 +194,7 @@ SB_TYPES="anytls hysteria2 tuic shadowsocks vless"
 SB_VLESS_FLOW="xtls-rprx-vision"
 SB_REALITY_DEFAULT_HS="www.cloudflare.com"
 
-# Shadowsocks 只支持官方当前版本 (1.13.14 与 1.14.2) 都确认可用且值得支持的现代 AEAD 方法
+# Shadowsocks 只支持官方当前版本 (1.13.x 与 1.14.x) 都确认可用且值得支持的现代 AEAD 方法
 # 2022 系列要求 base64 编码的固定长度密钥, 传统 AEAD 方法使用普通密码
 # 不支持 none rc4-md5 等已不安全或官方不支持的方法, 也不支持 aes-192 与 xchacha 等小众方法
 SB_SS_METHODS="2022-blake3-aes-128-gcm 2022-blake3-aes-256-gcm 2022-blake3-chacha20-poly1305 aes-128-gcm aes-256-gcm chacha20-ietf-poly1305"
@@ -1166,9 +1180,34 @@ _sb_install_fail() {
     return 1
 }
 
+# 按有效内存字节数选默认 release (纯函数 只看字节数 不看显示值) 输出 release
+_sb_pick_default_release_bytes() { # BYTES
+    local _b
+    _b=${1:-0}
+    case $_b in ''|*[!0-9]*) _b=0 ;; esac
+    if [ "$_b" -lt "$SINGBOX_DEFAULT_TIER_BYTES" ]; then printf '%s' "$SINGBOX_DEFAULT_RELEASE_LOW"; else printf '%s' "$SINGBOX_DEFAULT_RELEASE_HIGH"; fi
+}
+
+# 首次安装与 sing-box update 的推荐版本及依据 成功时 SB_DEFAULT_TAG 是 release SB_DEFAULT_WHY 是给用户看的依据
+_sb_pick_default_release() {
+    local _b
+    env_probe_memory
+    _b=${ENV_MEM_LIMIT:-0}
+    case $_b in ''|*[!0-9]*) _b=0 ;; esac
+    SB_DEFAULT_TAG=$(_sb_pick_default_release_bytes "$_b")
+    if [ "$_b" -le 0 ]; then
+        SB_DEFAULT_WHY="无法确定有效内存 按低档处理"
+    elif [ "$_b" -lt "$SINGBOX_DEFAULT_TIER_BYTES" ]; then
+        SB_DEFAULT_WHY="有效内存 $(apm_mib "$_b") MiB 低于 120 MiB"
+    else
+        SB_DEFAULT_WHY="有效内存 $(apm_mib "$_b") MiB 达到 120 MiB 及以上"
+    fi
+}
+
 singbox_install() {
-    local _release _tag _a _cmark _gmark _ports _p
-    _release=$SINGBOX_DEFAULT_RELEASE
+    local _release _tag _a _cmark _gmark _ports _p _auto
+    _release=
+    _auto=
     while [ $# -gt 0 ]; do
         case $1 in
             --release) [ $# -ge 2 ] || { apm_err "--release 需要参数"; return 2; }; _release=$2; shift ;;
@@ -1176,6 +1215,11 @@ singbox_install() {
         esac
         shift
     done
+    if [ -z "$_release" ]; then
+        _sb_pick_default_release
+        _release=$SB_DEFAULT_TAG
+        _auto=$SB_DEFAULT_WHY
+    fi
     _tag=$(_sb_norm_release "$_release")
     _sb_valid_release "$_tag" || { apm_err "release 格式无效: $_release (示例 v1.13.14)"; return 2; }
     _snell_need_root || return 4
@@ -1318,6 +1362,7 @@ singbox_install() {
     _sb_say ""
     _sb_say "sing-box 安装完成并已验证"
     _sb_say "  release：$_tag (二进制自报 $SB_NEW_REPORTED)"
+    [ -z "$_auto" ] || _sb_say "  默认版本：首次安装按有效内存选择 ($_auto) 可用 sing-box install --release 标签 选择其他兼容版本 之后 sing-box update 保持当前版本 不会自动替换"
     _sb_say "  配置：$SB_CONF (由实例生成, 请用 proxy-manager sing-box add 管理, 不要手工编辑)"
     _sb_say "  日志：$SB_LOG_DIR"
     _sb_say "  添加实例：proxy-manager sing-box add anytls hysteria2 tuic 或 shadowsocks"
@@ -2726,19 +2771,27 @@ _sb_update_precheck_instances() { # [操作名 默认 更新]
 # ---- update ----
 
 singbox_update() {
-    local _release _tag _force _cur_exact _was _bin _old _rc _new_reported _v
-    _release=$SINGBOX_DEFAULT_RELEASE
+    local _release _tag _force _cur_exact _was _bin _old _rc _new_reported _v _explicit _yes _plan _rec _cur_n
+    _release=
+    _explicit=no
     _force=0
+    _yes=0
+    _plan=0
+    _rec=no
     while [ $# -gt 0 ]; do
         case $1 in
             --force) _force=1 ;;
-            v[0-9]*|[0-9]*) _release=$1 ;;
+            --yes) _yes=1 ;;
+            --plan) _plan=1 ;;
+            v[0-9]*|[0-9]*) _release=$1; _explicit=yes ;;
             *) apm_err "未知参数: $1"; return 2 ;;
         esac
         shift
     done
-    _tag=$(_sb_norm_release "$_release")
-    _sb_valid_release "$_tag" || { apm_err "release 格式无效: $_release (示例 v1.13.14)"; return 2; }
+    if [ "$_explicit" = yes ]; then
+        _tag=$(_sb_norm_release "$_release")
+        _sb_valid_release "$_tag" || { apm_err "release 格式无效: $_release (示例 v1.13.14)"; return 2; }
+    fi
     _snell_need_root || return 4
     _snell_lock || return 4
     trap '_snell_cleanup' EXIT
@@ -2746,13 +2799,44 @@ singbox_update() {
     _sb_require_managed yes || return 4
     _sb_update_precheck_instances || return 1
     _cur_exact=$CF_VERSION_EXACT
+    if [ "$_explicit" != yes ]; then
+        # 不指定版本 (用户主动执行 sing-box update): 按当前有效内存给出推荐版本 (低于 120 MiB 推荐 v1.13.21 否则 v1.14.6)
+        # 与当前版本不同且是升级时需要用户确认 (命令行 --yes TUI 里确认) 当前版本高于推荐时绝不静默降级 相同时明确提示
+        # 这与 APM 自身的更新无关 APM 自身更新从不更换 Core 想要别的版本随时可以指定标签
+        _rec=yes
+        _sb_pick_default_release
+        _tag=$SB_DEFAULT_TAG
+        _cur_n=$(_sb_norm_release "$_cur_exact")
+        _sb_say "当前 release：$_cur_exact (二进制自报 ${CF_VERSION_REPORTED:-未知})"
+        _sb_say "按有效内存推荐的 release：$_tag ($SB_DEFAULT_WHY)"
+        if ! _sb_valid_release "$_cur_n"; then
+            _sb_say "当前版本未知 推荐按首次安装的默认选择 $_tag"
+        elif [ "$_cur_n" = "$_tag" ]; then
+            _sb_say "已经是当前推荐版本 ($_tag)"
+            [ "$_plan" = 0 ] || return 0
+        elif _sb_ver_lt "$_tag" "$_cur_n"; then
+            _sb_say "当前版本 $_cur_n 高于推荐版本 $_tag 不会自动降级 要更换版本请明确指定 sing-box update 标签"
+            return 0
+        else
+            _sb_say "推荐版本 $_tag 与当前版本 $_cur_n 不同 这是升级"
+        fi
+        if [ "$_cur_n" != "$_tag" ]; then
+            if [ "$_plan" = 1 ]; then return 10; fi
+            if [ "$_yes" != 1 ]; then
+                _sb_say "需要确认才会更换版本: 执行 sing-box update --yes 确认更新到推荐版本 或 sing-box update 标签 指定其他版本 没有改动任何文件"
+                return 4
+            fi
+        fi
+    elif [ "$_plan" = 1 ]; then
+        return 0
+    fi
     _sb_say "当前 release：$_cur_exact (二进制自报 ${CF_VERSION_REPORTED:-未知})"
     _sb_say "目标 release：$_tag"
     if [ "$_cur_exact" != "$_tag" ] && [ -n "$_cur_exact" ] && _sb_ver_lt "$_tag" "$_cur_exact"; then
         _sb_say "这是降级 ($_cur_exact -> $_tag): 先用目标二进制检查当前配置 不兼容会拒绝 通过后才替换 旧二进制保留到验证完成"
     fi
     if [ "$_cur_exact" = "$_tag" ] && [ "$_force" = 0 ] && [ "$CF_STATE" != broken ]; then
-        _sb_say "已经是目标版本, 无需更新 (--force 可强制重装二进制)"
+        if [ "$_rec" = yes ]; then _sb_say "已经是当前推荐版本, 无需更新 (--force 可强制重装二进制)"; else _sb_say "已经是目标版本, 无需更新 (--force 可强制重装二进制)"; fi
         return 0
     fi
     _was=$CF_SERVICE_STATE

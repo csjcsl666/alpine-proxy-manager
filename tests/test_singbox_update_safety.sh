@@ -88,7 +88,7 @@ mkint i1 v1.13.14 "$SHA_D" v1.14.2 "$SHA_N"
 assert_eq "构造: 正式路径是新版本" 1.14.2 "$(reported)"
 IS0=$(instsum)
 use_sha "$SHA_D"
-OUT=$("$PM" sing-box update 2>&1)
+OUT=$("$PM" sing-box update v1.13.14 2>&1)
 assert_eq "中断后再次 update 成功" 0 $?
 assert_contains "说明检测到中断" "$OUT" "检测到上次更新被中断"
 assert_eq "已用 .old 恢复旧版本" 1.13.14 "$(reported)"
@@ -101,7 +101,7 @@ assert_ok "恢复后运行中" running
 ready2 i2 v1.13.14 "$SHA_D"
 mv -f -- "$(BIN)" "$(BIN).old"
 use_sha "$SHA_D"
-OUT=$("$PM" sing-box update 2>&1)
+OUT=$("$PM" sing-box update v1.13.14 2>&1)
 assert_eq "正式路径缺失 update 成功" 0 $?
 assert_contains "缺失时恢复" "$OUT" "检测到上次更新被中断"
 assert_eq "缺失时已恢复" 1.13.14 "$(reported)"
@@ -111,7 +111,7 @@ assert_fail "缺失恢复后没有 .old" test -e "$(BIN).old"
 ready2 i3 v1.13.14 "$SHA_D"
 cp -- "$(BIN)" "$(BIN).old"
 BIN0=$(cksum < "$(BIN)")
-OUT=$("$PM" sing-box update 2>&1)
+OUT=$("$PM" sing-box update v1.13.14 2>&1)
 assert_eq "残留 .old update 成功" 0 $?
 assert_contains "清理残留" "$OUT" "清理了上次更新遗留的"
 assert_eq "清理残留不动当前二进制" "$BIN0" "$(cksum < "$(BIN)")"
@@ -126,7 +126,7 @@ cp -- "$W/sing-box-1.14.2-linux-amd64-musl/sing-box" "$(BIN)"
 tar -xzf "$ZIPS/sing-box-1.13.99-linux-amd64-musl.tar.gz" -C "$W"
 cp -- "$W/sing-box-1.13.99-linux-amd64-musl/sing-box" "$(BIN)"
 A0=$(cksum < "$(BIN)"); B0=$(cksum < "$(BIN).old")
-OUT=$("$PM" sing-box update --force 2>&1)
+OUT=$("$PM" sing-box update --force v1.13.14 2>&1)
 assert_eq "对不上元数据时拒绝" 1 $?
 assert_contains "说明不一致" "$OUT" "与元数据记录的 1.13.14 不一致"
 assert_eq "拒绝时正式二进制不动" "$A0" "$(cksum < "$(BIN)")"
@@ -135,7 +135,7 @@ assert_eq "拒绝时 .old 不动" "$B0" "$(cksum < "$(BIN).old")"
 # .old 是符号链接: 不跟随 不处理
 ready2 i5 v1.13.14 "$SHA_D"
 ln -s /etc/passwd "$(BIN).old"
-OUT=$("$PM" sing-box update 2>&1)
+OUT=$("$PM" sing-box update v1.13.14 2>&1)
 assert_eq ".old 是符号链接时拒绝" 1 $?
 assert_ok "符号链接没有被删除" test -L "$(BIN).old"
 
@@ -156,7 +156,7 @@ I=$A/etc/alpine-proxy-manager/instances
 cp "$I/Alpha-01.conf" "$I/Bad-01.conf"
 sed -i 's/^id=.*/id=Bad-01/; s/^name=.*/name=Bad-01/; s/^listen_port=.*/listen_port=notaport/' "$I/Bad-01.conf"
 BIN0=$(cksum < "$(BIN)"); CF0=$(cfgsum); : > "$K/dl.log"; : > "$K/calls"
-OUT=$("$PM" sing-box update --force 2>&1)
+OUT=$("$PM" sing-box update --force --yes 2>&1)
 assert_eq "实例文件损坏时更新被拒绝" 1 $?
 assert_contains "指出损坏的实例文件" "$OUT" "实例 Bad-01"
 assert_contains "说明原因与出路" "$OUT" "请先修复或用 sing-box delete 删除后再更新"
@@ -176,7 +176,7 @@ assert_ok "拒绝重启后仍运行" running
 # 不认识类型的实例不阻止更新 (更新不重新生成配置)
 rm -f "$I/Bad-01.conf"
 printf 'id=V-01\nname=V-01\ntype=trojan\nenabled=true\nlisten=::\nlisten_port=20999\n' > "$I/V-01.conf"
-OUT=$("$PM" sing-box update --force 2>&1)
+OUT=$("$PM" sing-box update --force v1.13.14 2>&1)
 assert_eq "不认识类型的实例不阻止更新" 0 $?
 assert_contains "更新完成" "$OUT" "更新完成并已验证"
 assert_eq "更新没有重新生成配置" "$CF0" "$(cfgsum)"
@@ -192,6 +192,7 @@ assert_eq "未知上限无提示" "" "$(core_singbox_mem_note "")"
 assert_eq "0 无提示" "" "$(core_singbox_mem_note 0)"
 assert_eq "非数字无提示" "" "$(core_singbox_mem_note abc)"
 new_s m1
+use_sha "$SHA_LOW"
 printf 'MemTotal: 65536 kB\nMemFree: 1000 kB\nMemAvailable: 30000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' > "$A/proc/meminfo"
 OUT=$("$PM" sing-box install 2>&1)
 assert_eq "64 MiB 机器 install 成功" 0 $?
