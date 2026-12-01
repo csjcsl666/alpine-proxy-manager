@@ -859,6 +859,8 @@ SN1=$(snap)
 # 选择菜单项就直接显示完整连接信息, 没有子页面
 out=$(tsnell '1\n8\n0\n0\n0\n')
 assert_not_contains "没有客户端信息子页" "$out" "Snell · 客户端信息"
+# 选择连接信息会按设计查询公网 IP (下面单独断言) 这里清空记录 只检查首屏与菜单本身不联网
+: > "$MOCK_LOG"
 tsnell '0\n' >/dev/null
 assert_eq "TUI 首屏不联网" 0 "$(wc -l < "$MOCK_LOG" | tr -d ' ')"
 tsnell '1\n0\n0\n0\n' >/dev/null
