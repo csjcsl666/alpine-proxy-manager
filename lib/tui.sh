@@ -370,29 +370,6 @@ _tui_socks_auth() { # 用户名提示, 密码提示, ALLOW_NOAUTH
 
 _tui_socks_clear() { TUI_SK_PASS=; TUI_SK_USER=; TUI_SECRET=; }
 
-# 与 tui_confirm 相同 但回车默认 No 用于会更换已安装软件版本这类改变系统的操作 (D187 的原则 修改系统必须明确同意 回车不同意)
-tui_confirm_no() { # 说明文字
-    local _a _rc
-    printf '%s\n' "$1"
-    while :; do
-        printf '继续？[y/N]：'
-        _a=
-        _rc=0
-        IFS= read -r _a || _rc=$?
-        if [ "$_rc" -ne 0 ] && [ -z "$_a" ]; then
-            TUI_EOF=1
-            printf '\n'; _tui_say 已取消
-            return 1
-        fi
-        _a=$(printf '%s' "$_a" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-        case $_a in
-            y|Y|yes|YES|Yes) return 0 ;;
-            ''|n|N|no|NO|No) _tui_say 已取消; return 1 ;;
-        esac
-        printf '输入无效，请输入 y 或 n，直接按 Enter 表示 No\n'
-    done
-}
-
 tui_confirm() { # 说明文字, 回车默认 Yes
     local _a _rc
     printf '%s\n' "$1"
@@ -3171,7 +3148,7 @@ uninstall|卸载"
                 _tui_need_root || continue
                 # 先看推荐 (按有效内存) 有版本变化时明确确认才执行 当前高于推荐不会降级
                 _tui_do singbox_cli update --plan
-                if [ "${TUI_RC:-0}" = 10 ] && tui_confirm_no "将按推荐版本更新 sing-box 先用新二进制检查当前配置 失败自动回滚 直接按 Enter 表示不更新"; then
+                if [ "${TUI_RC:-0}" = 10 ] && tui_confirm "将按推荐版本更新 sing-box 先用新二进制检查当前配置 失败自动回滚"; then
                     _tui_do singbox_cli update --yes
                 fi
                 _tui_page
