@@ -422,6 +422,7 @@ assert_contains "没有 openssl 时 TLS 未检查而不是失败" "$("$PM" docto
 assert_fail "doctor 没有安装 openssl" test -e "$A/usr/bin/openssl"
 # Alpine 的 busybox timeout 超时返回 143 而不是 coreutils 的 124 连接已建立并被超时终止仍应判为 TCP 正常
 mkdir -p "$T_TMP/bbshim"
+# shellcheck disable=SC2016 # 写入桩脚本的内容 里面的 $@ 与 $rc 要原样保留
 printf '#!/bin/sh\n/usr/bin/timeout "$@"\nrc=$?\n[ "$rc" = 124 ] && exit 143\nexit "$rc"\n' > "$T_TMP/bbshim/timeout"
 chmod +x "$T_TMP/bbshim/timeout"
 printf '#!/bin/sh\necho "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256"\n' > "$A/usr/bin/openssl"; chmod +x "$A/usr/bin/openssl"
