@@ -244,6 +244,7 @@ proxy-manager sing-box add shadowsocks [--method 方法]
 proxy-manager sing-box add vless [--handshake-server 域名] [--handshake-port 端口] [--server-name 名称] [--short-id 十六进制] [--uuid UUID]
 proxy-manager sing-box add vless --private-key-stdin --public-key 公钥     # 手动提供 REALITY 私钥 私钥从标准输入读取
 proxy-manager sing-box list | show ID
+proxy-manager sing-box sync                      # 用现有实例重新生成运行配置 实例与配置不一致时使用
 proxy-manager sing-box enable ID | disable ID | delete ID
 proxy-manager sing-box set ID port|listen|server-name|congestion-control 值
 proxy-manager sing-box set ID uuid UUID | --generate
@@ -257,6 +258,9 @@ proxy-manager sing-box set ID handshake-server 域名 [端口] | short-id 十六
 - TUIC 的凭据是 UUID 加密码 Shadowsocks 的凭据是 method 加密钥 默认 `2022-blake3-aes-128-gcm` 可选 2022-blake3-aes-256-gcm 2022-blake3-chacha20-poly1305 aes-128-gcm aes-256-gcm chacha20-ietf-poly1305 2022 系列要求 base64 编码的 16 或 32 字节密钥
 - VLESS 只有一种组合 原生 TCP 加 REALITY 加 `xtls-rprx-vision` 没有证书 凭据是 UUID 加 REALITY 密钥对 加 short id 私钥自动生成 只保存在服务端的实例文件与运行配置里 任何显示与导出都不包含私钥 手动提供时私钥只能从标准输入读取 并必须同时给出公钥 APM 无法离线核对两者是否配对
 - VLESS 的握手目标是服务端运行时连接的一个真实 TLS 1.3 站点 默认 `www.cloudflare.com` 只是一个可用的默认值 不是推荐 可用 `--handshake-server` 指定 添加时不联网检查 目标不可达时新的客户端无法完成握手 已建立的连接不受影响 客户端的 TLS 服务名必须与服务端一致 所以 VLESS 不支持单独设置客户端 SNI
+- 手动提供 VLESS 私钥时 APM 用官方 sing-box 在本机做一次真实 REALITY 握手来核对私钥与公钥是否配对 (官方没有推导公钥的命令 APM 不自己实现密码学) 不配对直接拒绝 可用内存低于 96 MiB 时不做核对 以免给小内存机器增加压力 并说明没有核对
+- `proxy-manager doctor` 对启用的 VLESS 实例诊断握手目标 DNS TCP TLS 1.3 加 X25519 与 SNI 并区分 Core 是否在监听 与协议是否可用 诊断只检查服务端到握手目标的链路 不能代替真实客户端连接验收 只给警告 不改变退出码 没有 openssl 时 TLS 一项写未检查 不会自动安装
+- 降级风险 旧版 APM (v0.9.7 及以前) 不认识 vless 实例 在旧版里修改任何实例会重新生成配置并静默丢弃 VLESS 入站 实例文件仍在 但服务不再监听 本版本之后的 APM 会拒绝这种写入 旧版无法补救 所以有 VLESS 实例时不要把 APM 降级到不支持 VLESS 的版本 万一发生 升级回来后 `proxy-manager doctor` 会警告 已启用实例在运行配置里没有入站 执行 `proxy-manager sing-box sync` 用现有实例重新生成运行配置 (走与其他修改相同的事务 失败自动恢复)
 - 自动生成的密码在生成时显示一次 之后需要时用 `export ID secret` 显式查看 `show` 与 `list` 只显示已配置
 - `show` 只报告系统内部的监听状态 不代表公网可达
 

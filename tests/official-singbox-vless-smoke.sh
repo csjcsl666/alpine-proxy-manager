@@ -156,6 +156,24 @@ sleep 1
 curl -sf -m 15 $PX http://127.0.0.1:28080/ >/dev/null 2>&1
 assert_eq "握手目标恢复后新连接恢复" 0 $?
 
+
+# 配对核对: 用官方 sing-box 在本机做真实 REALITY 握手来核对私钥与公钥 (官方没有推导公钥的命令)
+core_trusted_binary() { printf '%s' "$BIN"; }
+# 就绪与端口占用检测读 $APM_SYSROOT/proc/net, 真实二进制真的在监听 所以指向宿主的真实 /proc/net
+mkdir -p "$APM_SYSROOT/proc"
+ln -sfn /proc/net "$APM_SYSROOT/proc/net"
+APM_SB_PAIR_MINAVAIL_KIB=0
+export APM_SB_PAIR_MINAVAIL_KIB
+_snell_ensure_staging
+_sb_reality_pair_check "$PRIV" "$PUB" >/dev/null
+assert_eq "配对的密钥对核对通过" 0 $?
+_sb_reality_pair_check "$PRIV" "$OTHER" >/dev/null
+assert_eq "公钥不配对时核对失败" 1 $?
+OTHERPRIV=$("$BIN" generate reality-keypair | sed -n 's/^PrivateKey: //p')
+_sb_reality_pair_check "$OTHERPRIV" "$PUB" >/dev/null
+assert_eq "私钥不配对时核对失败" 1 $?
+assert_eq "核对后没有遗留的临时目录" 0 "$(ls "$SNELL_STAGING" 2>/dev/null | grep -c '^pair$')"
+
 # 内存 (只是一个读数, 不是容量结论)
 RSS=$(awk '/VmRSS/ { print $2 }' "/proc/$PID_server/status")
 echo "服务端 RSS (三协议共存 传输后) ${RSS} kB"

@@ -310,6 +310,73 @@ _sb_gen_reality_keypair() {
     printf '%s\n%s\n' "$_priv" "$_pub"
 }
 
+# 用官方 sing-box 离线核对 REALITY 私钥与公钥是否配对, 不自己实现任何密码学 (官方没有推导公钥的命令)
+# 做法: 临时起一个 sing-box (REALITY 服务端 用待核对的私钥 加一个本机 TLS 1.3 握手目标 加一个接收端口),
+#       再用 sing-box tools connect 以待核对的公钥作为客户端发起一次真实的 REALITY 握手, 全部在 127.0.0.1, 几秒钟, 不联网
+# 配对错误时客户端在握手阶段就失败 (x509 certificate signed by unknown authority)
+# 返回 0 配对 1 不配对 2 无法核对 (原因写到标准输出)
+# 额外进程会临时占用内存 (两个 sing-box), 可用内存低于阈值 (默认 96 MiB APM_SB_PAIR_MINAVAIL_KIB 可调) 时不做 返回 2 绝不为了核对把小内存机器逼到 OOM
+_sb_reality_pair_check() { # PRIVATE PUBLIC
+    local _bin _w _a _p1 _p2 _p3 _try _uu _srv _rc _out _need
+    # 仅测试用: 模拟的 Core 不能真的握手, APM_SB_PAIR_FORCE=ok 或 mismatch 直接给出结果 生产环境不设置
+    case ${APM_SB_PAIR_FORCE:-} in ok) return 0 ;; mismatch) return 1 ;; unverified) printf '测试: 不核对'; return 2 ;; esac
+    _bin=$(core_trusted_binary singbox 2>/dev/null) || { printf '没有已确认的 sing-box 可用于核对'; return 2; }
+    _need=${APM_SB_PAIR_MINAVAIL_KIB:-98304}
+    if [ "$_need" -gt 0 ]; then
+        _a=$(awk '/^MemAvailable:/ { print $2; exit }' "$(env_path /proc/meminfo)" 2>/dev/null)
+        [ -n "$_a" ] && [ "$_a" -ge "$_need" ] || { printf '可用内存不足 (需要至少 %s KiB, 当前 %s KiB), 为避免内存压力没有做核对' "$_need" "${_a:-未知}"; return 2; }
+    fi
+    _snell_ensure_staging || { printf '无法创建临时目录'; return 2; }
+    _w=$SNELL_STAGING/pair
+    mkdir -p -- "$_w" && chmod 700 -- "$_w" || { printf '无法创建临时目录'; return 2; }
+    _try=0
+    while [ "$_try" -lt 20 ]; do
+        _p1=$((41000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' \n') % 18000))
+        _p2=$((_p1 + 1))
+        _p3=$((_p1 + 2))
+        if ! _sb_port_busy tcp "$_p1" 127.0.0.1 && ! _sb_port_busy tcp "$_p2" 127.0.0.1 && ! _sb_port_busy tcp "$_p3" 127.0.0.1; then break; fi
+        _try=$((_try + 1))
+    done
+    [ "$_try" -lt 20 ] || { printf '找不到空闲的临时端口'; return 2; }
+    ( umask 077; "$_bin" generate tls-keypair pair.local -m 1 > "$_w/kp.pem" 2>/dev/null ) || { printf '生成临时证书失败'; return 2; }
+    awk '/BEGIN PRIVATE KEY/,/END PRIVATE KEY/' "$_w/kp.pem" > "$_w/t.key"
+    awk '/BEGIN CERTIFICATE/,/END CERTIFICATE/' "$_w/kp.pem" > "$_w/t.crt"
+    _uu=$(_sb_gen_uuid) || { printf '生成临时 UUID 失败'; return 2; }
+    ( umask 077
+      printf '{"log":{"level":"error"},"inbounds":[{"type":"vless","tag":"v","listen":"127.0.0.1","listen_port":%s,"users":[{"uuid":"%s","flow":"xtls-rprx-vision"}],"tls":{"enabled":true,"server_name":"pair.local","reality":{"enabled":true,"handshake":{"server":"127.0.0.1","server_port":%s},"private_key":"%s","short_id":["0123abcd"]}}},{"type":"trojan","tag":"t","listen":"127.0.0.1","listen_port":%s,"users":[{"password":"pairpairpair0000"}],"tls":{"enabled":true,"certificate_path":"%s","key_path":"%s","server_name":"pair.local"}},{"type":"direct","tag":"sink","listen":"127.0.0.1","listen_port":%s}],"outbounds":[{"type":"direct","tag":"direct"},{"type":"vless","tag":"probe","server":"127.0.0.1","server_port":%s,"uuid":"%s","flow":"xtls-rprx-vision","tls":{"enabled":true,"server_name":"pair.local","utls":{"enabled":true,"fingerprint":"chrome"},"reality":{"enabled":true,"public_key":"%s","short_id":"0123abcd"}}}]}\n' \
+          "$_p1" "$_uu" "$_p2" "$1" "$_p2" "$_w/t.crt" "$_w/t.key" "$_p3" "$_p1" "$_uu" "$2" > "$_w/pair.json" ) || { printf '写临时配置失败'; return 2; }
+    "$_bin" run -c "$_w/pair.json" > "$_w/srv.log" 2>&1 &
+    _srv=$!
+    _try=0
+    while [ "$_try" -lt 25 ]; do
+        _sb_port_busy tcp "$_p1" 127.0.0.1 && break
+        kill -0 "$_srv" 2>/dev/null || break
+        sleep 0.2
+        _try=$((_try + 1))
+    done
+    if ! _sb_port_busy tcp "$_p1" 127.0.0.1; then
+        kill "$_srv" 2>/dev/null
+        wait "$_srv" 2>/dev/null
+        rm -rf -- "$_w"
+        printf '临时的 sing-box 没有启动 (%s)' "$(tail -n 1 "$_w/srv.log" 2>/dev/null | cut -c1-120)"
+        return 2
+    fi
+    # 5 秒内握手成功后连接会一直保持, 超时退出码 124 就是配对成功 握手失败会立刻以 1 退出
+    _out=$(timeout 5 "$_bin" tools connect "127.0.0.1:$_p3" -c "$_w/pair.json" -o probe < /dev/null 2>&1)
+    _rc=$?
+    kill "$_srv" 2>/dev/null
+    wait "$_srv" 2>/dev/null
+    rm -rf -- "$_w"
+    case $_rc in
+        124|0) return 0 ;;
+        *)
+            if printf '%s' "$_out" | grep -q 'unknown authority'; then return 1; fi
+            printf '核对没有得到明确结果 (退出码 %s)' "$_rc"
+            return 2
+            ;;
+    esac
+}
+
 # 凭据规格: psk 为 16 到 128 位字母数字或 _ -, b64:N 为 base64 编码的 N 字节密钥
 # 只有 Shadowsocks 的 2022 方法使用 b64, 规格取决于协议与 method, 不同 method 的密钥格式不通用
 _sb_secret_kind() { # TYPE METHOD
@@ -1489,7 +1556,7 @@ _sb_gen_tls() { # SNI CRT KEY
 #   vless 的私钥默认自动生成, 手动提供时从标准输入读第一行, 必须同时给出对应的公钥
 singbox_add() {
     local _type _name _port _listen _sni _pwmode _pw _dir _id _crt _key _f _was _a _p _prefix _transport
-    local _uuid _cc _method _kind _tls _pr _bad _hs _hsport _sid _priv _pub _kp _sniset
+    local _uuid _cc _method _kind _tls _pr _bad _hs _hsport _sid _priv _pub _kp _sniset _pair _pair_msg
     _type=${1:-}
     [ -n "$_type" ] || { apm_err "用法: sing-box add $SB_TYPES [选项]"; return 2; }
     shift
@@ -1512,6 +1579,8 @@ singbox_add() {
     _priv=
     _pub=
     _sniset=no
+    _pair=
+    _pair_msg=
     [ "$_type" != shadowsocks ] || _method=$SB_SS_DEFAULT_METHOD
     _bad=
     while [ $# -gt 0 ]; do
@@ -1581,6 +1650,12 @@ singbox_add() {
             IFS= read -r _priv || :
             _sb_valid_reality_key "$_priv" || { apm_err "从标准输入读取的私钥无效 (需要 43 个字符的 base64url)"; return 2; }
             _sb_valid_reality_key "$_pub" || { apm_err "公钥无效 (需要 43 个字符的 base64url)"; return 2; }
+            _pair_msg=$(_sb_reality_pair_check "$_priv" "$_pub")
+            case $? in
+                0) _pair=ok ;;
+                1) apm_err "私钥与公钥不配对 (用官方 sing-box 做了一次本机 REALITY 握手, 失败), 没有改动任何文件"; return 2 ;;
+                *) _pair=unverified ;;
+            esac
         fi
     elif [ "$_pwmode" = stdin ]; then
         IFS= read -r _pw || :
@@ -1694,7 +1769,11 @@ singbox_add() {
         if [ "$_pwmode" = generate ]; then
             _sb_say "  REALITY 私钥已自动生成并保存在服务端, 不会显示, 客户端只需要公钥"
         else
-            _sb_say "  REALITY 私钥：已使用你提供的值 (APM 无法离线核对它与公钥是否配对, 配对错误时客户端会无法连接)"
+            if [ "$_pair" = ok ]; then
+                _sb_say "  REALITY 私钥：已使用你提供的值, 已用官方 sing-box 做本机握手核对 与公钥配对"
+            else
+                _sb_say "  REALITY 私钥：已使用你提供的值, 没有核对配对 (${_pair_msg:-原因未知}) 配对错误时客户端会无法连接"
+            fi
         fi
     elif [ "$_pwmode" = generate ]; then
         _sb_say "  密码：$_pw"
@@ -1846,7 +1925,11 @@ singbox_change() {
                         _val=${2:-}
                         _sb_valid_reality_key "$_val" || { apm_err "reality-key --stdin 之后需要给出对应的公钥 (43 个字符的 base64url), 私钥从标准输入读取"; return 2; }
                         IFS= read -r _newm || :
-                        _sb_valid_reality_key "$_newm" || { apm_err "从标准输入读取的私钥无效 (需要 43 个字符的 base64url)"; return 2; } ;;
+                        _sb_valid_reality_key "$_newm" || { apm_err "从标准输入读取的私钥无效 (需要 43 个字符的 base64url)"; return 2; }
+                        _pair_msg=$(_sb_reality_pair_check "$_newm" "$_val")
+                        case $? in
+                            1) apm_err "私钥与公钥不配对 (用官方 sing-box 做了一次本机 REALITY 握手, 失败), 没有改动任何文件"; return 2 ;;
+                        esac ;;
                     *) apm_err "用法: set ID reality-key --generate | --stdin 公钥"; return 2 ;;
                 esac ;;
             congestion-control) _val=${1:-}; _sb_tuic_cc_valid "$_val" || { apm_err "congestion-control 无效 (允许 $SB_TUIC_CC)"; return 2; } ;;
@@ -2813,6 +2896,51 @@ singbox_uninstall() {
     fi
 }
 
+# 运行配置与实例不一致的检测 (只读): 启用的已知类型实例在 config.json 里没有对应的入站
+# 典型成因 旧版 APM 不认识 vless 实例 降级后重新生成配置时静默丢弃了它 (实例文件还在) 或者配置被手工改过
+# 输出每行一个实例 ID, 没有不一致则无输出
+_sb_config_drift() {
+    local _f _cfg
+    _cfg=$(env_path "$SB_CONF")
+    [ -r "$_cfg" ] || return 0
+    for _f in $(state_list_confs "$(state_instances_dir)"); do
+        [ "$(kv_get "$_f" enabled)" = true ] || continue
+        _sb_type_valid "$(kv_get "$_f" type)" || continue
+        grep -q "\"tag\": \"$(kv_get "$_f" id)\"" "$_cfg" || kv_get "$_f" id
+    done
+}
+
+# sing-box sync: 用现有实例重新生成运行配置 走与其他修改相同的事务 (官方 check 备份 原子替换 运行中重启并验证 失败恢复)
+# 不修改任何实例文件 配置已经与实例一致时什么也不做
+singbox_sync() {
+    local _dir _was _drift _tmp
+    [ $# -eq 0 ] || { apm_err "sync 不需要参数"; return 2; }
+    _snell_need_root || return 4
+    _snell_lock || return 4
+    trap '_snell_cleanup' EXIT
+    _sb_require_managed no || return 4
+    _was=$CF_STATE
+    _snell_ensure_staging || return 1
+    _dir=$(_sb_propose_dir) || return 1
+    _sb_refuse_unknown_types "$_dir" || return 1
+    _drift=$(_sb_config_drift)
+    _tmp=$SNELL_STAGING/sync.json
+    sb_generate_config "$_dir" > "$_tmp" || { apm_err "无法由实例生成配置"; return 1; }
+    if [ -z "$_drift" ] && cmp -s "$_tmp" "$(env_path "$SB_CONF")"; then
+        _sb_say "运行配置已经与实例一致, 没有改动"
+        return 0
+    fi
+    [ -z "$_drift" ] || _sb_say "运行配置里缺少这些已启用的实例: $(printf '%s' "$_drift" | tr '\n' ' ')"
+    _sb_commit_instances "$_dir" "$_was" || return 1
+    _sb_finish "$_dir" "$_was" || return 1
+    _sb_say "已由实例重新生成运行配置"
+    if [ "$_was" = running ]; then
+        _sb_say "sing-box 已重启并验证"
+    else
+        _sb_say "sing-box 当前未运行, 配置已写入, 下次启动生效"
+    fi
+}
+
 # ---- CLI ----
 
 singbox_cli() {
@@ -2828,6 +2956,7 @@ singbox_cli() {
         stop) singbox_stop ;;
         restart) singbox_restart ;;
         check) singbox_check ;;
+        sync) singbox_sync "$@" ;;
         update) singbox_update "$@" ;;
         uninstall) singbox_uninstall "$@" ;;
         add) singbox_add "$@" ;;

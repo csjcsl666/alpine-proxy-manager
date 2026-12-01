@@ -658,6 +658,11 @@ case \$1 in
         [ ! -s "\$K/check_reject_version" ] || [ "\$(cat "\$K/check_reject_version")" != "\$V" ] || { echo "FATAL decode config: unknown field" >&2; exit 1; }
         exit 0
         ;;
+    tools)
+        # tools connect: 旋钮 tcp_fail 时立即失败, 否则像真的一样保持连接直到被超时终止 (退出码 124 由 timeout 给出)
+        [ ! -e "\$K/tcp_fail" ] || { echo "FATAL dial tcp: connection refused" >&2; exit 1; }
+        exec sleep 30
+        ;;
     generate)
         [ ! -e "\$K/gen_fail" ] || exit 1
         # reality-keypair: 与官方一致的两行输出, 43 个字符的 base64url, 每次随机 (私钥与公钥在模拟里不配对, 只用于格式与流程测试)

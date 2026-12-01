@@ -177,7 +177,7 @@ assert_eq "使用提供的 short id" abcd "$(SID_OF Vless-Edge)"
 assert_eq "握手端口" 8443 "$(kv_get "$(INST Vless-Edge)" tls.handshake_port)"
 assert_eq "server-name 独立于握手目标" sni.example.org "$(kv_get "$(INST Vless-Edge)" tls.server_name)"
 assert_not_contains "提供的私钥不回显" "$OUT" "$PRIV"
-assert_contains "说明无法离线核对配对" "$OUT" "无法离线核对"
+assert_contains "模拟 Core 无法握手时说明没有核对配对" "$OUT" "没有核对配对"
 OUT=$("$PM" sing-box add vless --port 20445 2>&1)
 assert_contains "自动编号递增" "$OUT" "已添加实例 VLESS-02"
 if [ "$(PRIV_OF VLESS-01)" != "$(PRIV_OF VLESS-02)" ] && [ "$(UU_OF VLESS-01)" != "$(UU_OF VLESS-02)" ]; then t_pass "两个实例的私钥与 UUID 都不同"; else t_fail "两个实例的私钥与 UUID 都不同"; fi
@@ -368,6 +368,100 @@ OUT=$(sb_generate_config "$(state_instances_dir)" 2>&1)
 assert_eq "旧版本 (不认识 vless) 拒绝生成配置" 1 $?
 assert_contains "说明不认识的类型" "$OUT" "类型 vless"
 SB_TYPES=$OLDTYPES
+
+# ---- 手动密钥的配对核对 (真实握手核对见 official-singbox-vless-smoke.sh, 这里用测试开关模拟结果) ----
+ready k1
+BEFORE=$(snap)
+printf '%s\n' "$PRIV" | APM_SB_PAIR_FORCE=mismatch "$PM" sing-box add vless --private-key-stdin --public-key "$PUB" --port 20700 >/dev/null 2>&1
+assert_eq "私钥与公钥不配对时 add 返回 2" 2 $?
+assert_eq "不配对被拒绝后没有任何改动" "$BEFORE" "$(snap)"
+OUT=$(printf '%s\n' "$PRIV" | APM_SB_PAIR_FORCE=mismatch "$PM" sing-box add vless --private-key-stdin --public-key "$PUB" --port 20700 2>&1)
+assert_contains "不配对的错误说明" "$OUT" "私钥与公钥不配对"
+assert_not_contains "错误信息不含私钥" "$OUT" "$PRIV"
+OUT=$(printf '%s\n' "$PRIV" | APM_SB_PAIR_FORCE=ok "$PM" sing-box add vless --private-key-stdin --public-key "$PUB" --port 20700 2>&1)
+assert_eq "配对核对通过时 add 成功" 0 $?
+assert_contains "说明已核对" "$OUT" "与公钥配对"
+OUT=$(printf '%s\n' "$PRIV" | APM_SB_PAIR_FORCE=unverified "$PM" sing-box add vless --private-key-stdin --public-key "$PUB" --port 20701 2>&1)
+assert_eq "无法核对时 add 仍成功但明确说明" 0 $?
+assert_contains "说明没有核对" "$OUT" "没有核对配对 (测试: 不核对)"
+B1=$(PRIV_OF VLESS-01)
+printf '%s\n' "$PRIV" | APM_SB_PAIR_FORCE=mismatch "$PM" sing-box set VLESS-01 reality-key --stdin "$PUB" >/dev/null 2>&1
+assert_eq "set reality-key 不配对返回 2" 2 $?
+assert_eq "set 不配对后私钥没有变化" "$B1" "$(PRIV_OF VLESS-01)"
+
+# ---- doctor: REALITY 握手目标诊断 (工具用沙盒里的桩 真实握手目标见 smoke) ----
+ready o1
+"$PM" sing-box add vless --port 20800 --handshake-server hs.example.com >/dev/null 2>&1
+mkdir -p "$A/usr/bin"
+printf '#!/bin/sh\n[ -e "%s/dns_fail" ] && exit 2\necho "93.184.216.34 STREAM hs.example.com"\n' "$K" > "$A/usr/bin/getent"
+printf '#!/bin/sh\n[ -e "%s/tls_fail" ] && { echo "error:0A000410:SSL routines::sslv3 alert handshake failure"; exit 1; }\necho "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256"\n' "$K" > "$A/usr/bin/openssl"
+chmod +x "$A/usr/bin/getent" "$A/usr/bin/openssl"
+D=$("$PM" doctor 2>&1)
+assert_contains "doctor 有 REALITY 诊断段" "$D" "REALITY 握手目标诊断："
+assert_contains "Core 监听正常" "$D" "VLESS-01 Core 监听：正常"
+assert_contains "握手目标信息" "$D" "VLESS-01 握手目标：hs.example.com 端口 443 (服务名 hs.example.com)"
+assert_contains "DNS 正常" "$D" "VLESS-01 DNS：正常 (93.184.216.34)"
+assert_contains "TCP 正常" "$D" "VLESS-01 TCP：正常"
+assert_contains "TLS 正常" "$D" "VLESS-01 TLS：正常 (TLS 1.3 加 X25519, SNI hs.example.com)"
+assert_contains "明确协议可用性未验证" "$D" "VLESS-01 协议可用性：未验证"
+assert_contains "说明不能代替真实客户端验收" "$D" "不能代替真实客户端连接验收"
+touch "$K/dns_fail"
+D=$("$PM" doctor 2>&1); RC=$?
+assert_contains "DNS 失败给出警告" "$D" "VLESS-01 DNS：警告 (无法解析 hs.example.com"
+assert_eq "握手目标故障只是警告 不改变 doctor 退出码" 0 "$RC"
+rm -f "$K/dns_fail"
+touch "$K/tcp_fail"
+assert_contains "TCP 失败给出警告" "$("$PM" doctor 2>&1)" "VLESS-01 TCP：警告 (无法连接 hs.example.com:443"
+rm -f "$K/tcp_fail"
+touch "$K/tls_fail"
+assert_contains "TLS 失败给出警告" "$("$PM" doctor 2>&1)" "VLESS-01 TLS：警告 (与 hs.example.com:443 的 TLS 1.3 加 X25519 握手失败"
+rm -f "$K/tls_fail"
+rm -f "$A/usr/bin/openssl"
+assert_contains "没有 openssl 时 TLS 未检查而不是失败" "$("$PM" doctor 2>&1)" "VLESS-01 TLS：未检查 (没有 openssl, doctor 不自动安装)"
+assert_fail "doctor 没有安装 openssl" test -e "$A/usr/bin/openssl"
+"$PM" sing-box disable VLESS-01 >/dev/null 2>&1
+assert_not_contains "禁用的实例不诊断" "$("$PM" doctor 2>&1)" "REALITY 握手目标诊断"
+ready o2
+"$PM" sing-box add anytls --port 20801 >/dev/null 2>&1
+assert_not_contains "没有 VLESS 实例时 doctor 没有这一段" "$("$PM" doctor 2>&1)" "REALITY"
+
+# ---- 旧版 APM 降级后丢失入站: 检测与恢复 ----
+ready r1
+"$PM" sing-box add anytls --port 20900 >/dev/null 2>&1
+"$PM" sing-box add vless --port 20901 >/dev/null 2>&1
+FULLCFG=$(CFG)
+assert_eq "起点没有不一致" "" "$(_sb_config_drift)"
+assert_not_contains "起点 doctor 没有运行配置警告" "$("$PM" doctor 2>&1)" "运行配置：警告"
+# 模拟旧版 APM (不认识 vless) 重新生成配置: 只含认识的实例, 之后服务按这份配置运行
+mkdir -p "$T_TMP/oldview"; rm -f "$T_TMP/oldview"/*
+cp "$A/etc/alpine-proxy-manager/instances/AnyTLS-01.conf" "$T_TMP/oldview/"
+sb_generate_config "$T_TMP/oldview" > "$A/etc/sing-box/config.json"
+assert_not_contains "模拟旧版后配置里没有 vless" "$(CFG)" '"type": "vless"'
+assert_ok "实例文件还在" test -f "$A/etc/alpine-proxy-manager/instances/VLESS-01.conf"
+assert_eq "检测到 VLESS-01 缺失" VLESS-01 "$(_sb_config_drift)"
+D=$("$PM" doctor 2>&1)
+assert_contains "doctor 警告并给出恢复命令" "$D" "运行配置：警告 (已启用的实例 VLESS-01 在 config.json 里没有入站"
+assert_contains "指出可能是旧版降级" "$D" "旧版 APM 降级后重新生成配置丢弃了它们"
+assert_contains "给出 sync 命令" "$D" "proxy-manager sing-box sync"
+INSTSUM=$(cd "$A/etc/alpine-proxy-manager/instances" && cksum -- *.conf)
+OUT=$("$PM" sing-box sync 2>&1)
+assert_eq "sync 成功" 0 $?
+assert_contains "sync 说明缺少的实例" "$OUT" "缺少这些已启用的实例: VLESS-01"
+assert_eq "sync 后配置恢复一致" "$FULLCFG" "$(CFG)"
+assert_eq "sync 不改实例文件" "$INSTSUM" "$(cd "$A/etc/alpine-proxy-manager/instances" && cksum -- *.conf)"
+assert_eq "sync 后没有不一致" "" "$(_sb_config_drift)"
+assert_ok "sync 后仍在运行" running
+OUT=$("$PM" sing-box sync 2>&1)
+assert_contains "再次 sync 没有改动" "$OUT" "已经与实例一致, 没有改动"
+touch "$K/check_fail"
+sb_generate_config "$T_TMP/oldview" > "$A/etc/sing-box/config.json"
+OLD=$(CFG)
+"$PM" sing-box sync >/dev/null 2>&1
+assert_eq "check 失败时 sync 返回非零" 1 $?
+rm -f "$K/check_fail"
+assert_eq "check 失败时配置不变" "$OLD" "$(CFG)"
+"$PM" sing-box sync extra >/dev/null 2>&1
+assert_eq "sync 不接受参数" 2 $?
 
 # ---- 升级与降级 Core: 含 VLESS 的五协议实例在版本更换后保持不变, 目标版本拒绝 VLESS 配置时拒绝更新并指出实例 ----
 inst_sum() { (cd "$A/etc/alpine-proxy-manager/instances" && cksum -- *.conf); }

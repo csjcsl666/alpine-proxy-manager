@@ -53,6 +53,7 @@ usage() {
   sing-box status | info | log [N] | check            状态 事实 日志 配置检查
   sing-box install [--release 标签]    下载官方 musl release 安装并启动 默认 v1.13.14
   sing-box start | stop | restart
+  sing-box sync                        用现有实例重新生成运行配置 (实例与配置不一致时 例如旧版 APM 降级后丢失了入站) 走与修改相同的事务
   sing-box update [标签] [--force]     更新二进制 先用新二进制检查当前配置 失败自动回滚
   sing-box uninstall [--purge]         卸载 默认保留配置 证书 日志与实例
   sing-box add anytls|hysteria2|tuic|shadowsocks|vless [--name ID] [--port N | --listen ADDR] [--password-stdin]

@@ -4,6 +4,8 @@
 
 ### 修复
 
+- 测试 `test_resource.sh` 的 反复打开资源管理页后没有遗留子进程 断言在 bash 下永远数到 1 它在命令替换里统计子进程 而命令替换的子 shell 本身就是被统计的子进程 与是否有遗留进程无关 改为在主 shell 里直接运行 ps 并只排除 ps 自己 并加入一个确实遗留 sleep 时必须检出的反向对照
+
 - 降级保护 实例目录里有本版本不认识的实例类型时 (例如更新的 APM 创建了新协议实例 之后又降级) 此前重新生成配置会静默丢弃这些入站 实例文件还在 服务却不再监听 list 还显示成启用且监听中 现在所有会重新生成 `config.json` 的写操作都拒绝执行 并列出实例与类型 给出出路 升级 APM 或用 `sing-box delete 实例ID` 删除这些实例 删到没有不认识的类型后写操作恢复 `sing-box list` 把它们标为类型未知
 
 - 更新被强杀 (断电 SIGKILL) 后 旧二进制备份 `sing-box.old` 会遗留 再次更新时 `mv -f` 会直接覆盖它 丢掉唯一的旧版本 现在 `sing-box update` 开始时先恢复 以元数据记录的最后一个已验证版本为准 正式二进制与它一致则清理残留 不一致且 `.old` 与元数据一致则用 `.old` 恢复 两者都对不上或 `.old` 是符号链接则拒绝并保持两个文件不动
@@ -13,6 +15,9 @@
 
 ### 新增
 
+- `sing-box sync` 与 doctor 的运行配置一致性检查 (未发布) 已启用的实例在 `config.json` 里没有对应入站时 doctor 警告 `sing-box sync` 用现有实例重新生成运行配置 走与其他修改相同的事务 (官方 check 备份 原子替换 运行中重启并验证 失败恢复) 不修改实例文件 已一致时不做任何改动 典型用途 旧版 APM 降级后丢失 VLESS 入站的恢复
+- doctor 增加 REALITY 握手目标诊断 (未发布) 对启用的 VLESS 实例检查 Core 监听 握手目标的 DNS TCP TLS 1.3 加 X25519 与 SNI 并明确写出协议可用性未验证 不能代替真实客户端连接验收 只给警告 不改变退出码 缺少 getent 或 openssl 时对应项写未检查 不自动安装
+- 手动提供的 VLESS REALITY 私钥与公钥用官方 sing-box 在本机做真实握手核对配对 (未发布) 不配对拒绝 内存不足 (低于 96 MiB 可用) 或无法运行时说明没有核对 在 1.14.6 上验证 配对通过 公钥或私钥错配均失败
 - VLESS 协议实例 (未发布) 只支持 原生 TCP 加 REALITY 加 `xtls-rprx-vision` 一种组合 撤销此前对 VLESS REALITY 的不支持决定 (D56) 使用官方 sing-box 不引入其他 Core 不修改 Core 生命周期 `sing-box add vless` 凭据是 UUID 加 REALITY 密钥对 加 short id 私钥自动生成并只保存在服务端 导出与显示都不含私钥 可手动提供 (私钥从标准输入 必须同时给出公钥) 握手目标默认 `www.cloudflare.com` 可指定 `set` 支持 uuid handshake-server short-id reality-key server-name 导出 sing-box 客户端 JSON 与分享链接 `--embed-cert` 与客户端单独设置 SNI 对它不适用 与其他四协议共存 端口冲突 SOCKS 出口 目标访问限制 事务回滚 降级保护都沿用 真实 sing-box 1.13.14 1.13.21 1.14.6 上验证了 REALITY 握手 10 MiB 双向传输 并发 错误凭据拒绝 探测转发 握手目标故障 (见 tests/official-singbox-vless-smoke.sh) 资源管理 基础适配 (GOMEMLIMIT 静态模式与监控) 与协议无关 同样适用 动态闭环支持 未验证 不得套用其他协议的连接数
 - 资源管理的模式与首次安装 (未发布) 三个选项 动态 (后台观察守护 只观察与记录 不是闭环自适应 不改系统参数 不杀连接 不重启 Core) 静态 (固定比例 sing-box 的 GOMEMLIMIT 写入 conf.d 带标记块 下次启动生效 实验性 64 MiB 档 62.5 percent 128 MiB 档 70 percent 其他档位不设) 关闭 首次安装 有效内存 60 MiB 到 128 MiB (不含) 自动开启动态 128 MiB 及以上不自动开启 提供一次性选择 低于 60 MiB 不自动启用 可手动开启 需要确认风险 全部按字节比较 标称 128 MB 实际约 122 MiB 仍自动开启动态 选择持久化 APM 更新 Core 安装卸载 purge 都不覆盖 完成首次选择后更新不再询问 模式切换先安全停止并恢复旧模式 再应用新模式 被中断时可恢复 状态页显示实际检测到的 MiB 与归属档位 守护是否运行 保护状态 最近资源事件
 - 资源管理的定位 (未发布) 它是 APM 全局内置功能 与 Snell sing-box 同属一级菜单 不属于任何 Core 子菜单或命令 任何 Core 安装成功后都做一次首次检测 没有适配层的 Core (目前是 Snell) 页面明确显示暂不支持 入口不会因为只装了 Snell 而隐藏 用户关闭后卸载 purge 重装 Core 都不会覆盖关闭选择

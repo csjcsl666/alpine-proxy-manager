@@ -681,5 +681,17 @@ while [ "$i" -lt 5 ]; do
     printf '7\n0\n0\n' | ( tui_run ) >/dev/null 2>&1
     i=$((i + 1))
 done
-assert_eq "反复打开资源管理页后没有遗留子进程" 0 "$(ps -o pid= --ppid $$ 2>/dev/null | wc -l | tr -d ' ')"
+# 统计本测试 shell 的子进程: ps 必须在主 shell 里直接运行并写到文件 (放进命令替换时 bash 的替换子 shell 自己就是 $$ 的子进程, 会永远数到 1)
+# 只排除 ps 这个测量进程本身, 遗留的 sh bash sleep 等一律计入
+# 不能用 $(kids) 调用: 那样 ps 的父进程是替换子 shell, 结果写入变量 KIDS_N
+kids() { ps -o comm= --ppid $$ > "$T_TMP/kids.out" 2>/dev/null; KIDS_N=$(awk '$1 != "ps" { n++ } END { print n + 0 }' "$T_TMP/kids.out"); }
+kids
+assert_eq "反复打开资源管理页后没有遗留子进程" 0 "$KIDS_N"
+# 反向对照: 真有遗留的子进程时这个检查必须能检出, 否则它什么都证明不了
+sleep 30 &
+SLP=$!
+kids
+assert_eq "对照: 遗留一个 sleep 时能检出" 1 "$KIDS_N"
+kill "$SLP" 2>/dev/null
+wait "$SLP" 2>/dev/null
 t_done
