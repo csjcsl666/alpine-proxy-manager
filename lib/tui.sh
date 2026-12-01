@@ -2990,8 +2990,11 @@ _tui_listen_port_text() { # FILE
 
 # 实例的运行状态, 需要先 core_discover singbox
 _tui_inst_state() { # FILE
+    local _pm
     if [ "$(kv_get "$1" enabled)" != true ]; then printf '○ 已禁用'; return 0; fi
     if ! sb_instance_validate "$1" >/dev/null 2>&1; then printf '! 配置无效'; return 0; fi
+    _pm=$(_sb_instance_problems | awk -F'\t' -v i="$(kv_get "$1" id)" '$1 == i && $2 ~ /冲突/ { print $2; exit }')
+    if [ -n "$_pm" ]; then printf '! %s' "$_pm"; return 0; fi
     if [ "$CF_STATE" != running ]; then printf '○ sing-box 已停止'; return 0; fi
     if _sb_inst_listening "$1"; then printf '● 运行中'; else printf '! 没有监听'; fi
 }
