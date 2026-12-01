@@ -54,7 +54,8 @@ assert_contains "主菜单 Build" "$out" "Build："
 for item in "1. Snell" "2. sing-box" "3. AnyTLS Gateway" "4. 状态与诊断" "5. 日志" "6. Manager 管理" "0. 退出"; do
     assert_contains "主菜单项 $item" "$out" "$item"
 done
-mainmenu=$(printf '%s\n' "$out" | sed -n '/^请选择/q;/^----/,$p')
+# 主菜单从第一个入口开始 (集成后主菜单没有分隔线 见 24 行终端的提示符限制)
+mainmenu=$(printf '%s\n' "$out" | sed -n '/^请选择/q;/^1\. /,$p')
 for gone in "Core 管理" "协议实例" "目标访问限制" "SOCKS 出口" "客户端配置导出"; do
     assert_not_contains "主菜单不再有顶层 $gone" "$mainmenu" "$gone"
 done
@@ -856,7 +857,7 @@ SC0=$(cksum < "$A/etc/snell/snell-server.conf")
 SN1=$(snap)
 : > "$MOCK_LOG"
 # 选择菜单项就直接显示完整连接信息, 没有子页面
-out=tsnell '1\n8\n0\n0\n0\n'
+out=$(tsnell '1\n8\n0\n0\n0\n')
 assert_not_contains "没有客户端信息子页" "$out" "Snell · 客户端信息"
 tsnell '0\n' >/dev/null
 assert_eq "TUI 首屏不联网" 0 "$(wc -l < "$MOCK_LOG" | tr -d ' ')"
