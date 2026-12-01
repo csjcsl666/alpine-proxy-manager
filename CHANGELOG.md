@@ -13,6 +13,7 @@
 
 ### 新增
 
+- 资源管理的模式与首次安装 (未发布) 三个选项 动态 (后台观察守护 只观察与记录 不是闭环自适应 不改系统参数 不杀连接 不重启 Core) 静态 (固定比例 sing-box 的 GOMEMLIMIT 写入 conf.d 带标记块 下次启动生效 实验性 64 MiB 档 62.5 percent 128 MiB 档 70 percent 其他档位不设) 关闭 首次安装 有效内存 60 MiB 到 128 MiB (不含) 自动开启动态 128 MiB 及以上不自动开启 提供一次性选择 低于 60 MiB 不自动启用 可手动开启 需要确认风险 全部按字节比较 标称 128 MB 实际约 122 MiB 仍自动开启动态 选择持久化 APM 更新 Core 安装卸载 purge 都不覆盖 完成首次选择后更新不再询问 模式切换先安全停止并恢复旧模式 再应用新模式 被中断时可恢复 状态页显示实际检测到的 MiB 与归属档位 守护是否运行 保护状态 最近资源事件
 - 资源管理的定位 (未发布) 它是 APM 全局内置功能 与 Snell sing-box 同属一级菜单 不属于任何 Core 子菜单或命令 任何 Core 安装成功后都做一次首次检测 没有适配层的 Core (目前是 Snell) 页面明确显示暂不支持 入口不会因为只装了 Snell 而隐藏 用户关闭后卸载 purge 重装 Core 都不会覆盖关闭选择
 - 资源管理 (未发布) APM 自身的系统级功能 主菜单独立入口 7 资源管理 不属于任何 Core 命令 `proxy-manager resource status | enable | disable | protect plan | protect enable [--yes] | protect disable | log` 两层架构 公共层 (档位分类 资源状态 启用关闭 持久选择) 与 Core 适配层 (1.0.0 只有 sing-box 其他 Core 明确显示暂不支持 不套用 sing-box 的策略)
 - 资源监控 默认开启 首次检测到受支持的 Core (sing-box install 之后 或首次进入 TUI 或查看状态) 自动开启 只读 /proc 与 /sys 不常驻 不后台轮询 资源状态分 正常 警告 危险 依据 cgroup 的 oom_kill 与 max 事件相对上次记录的变化 没有数据支持的百分比阈值不使用 CPU 文件描述符 TCP 重传率 连接数趋势尚未实现 状态页明确列出

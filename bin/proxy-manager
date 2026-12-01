@@ -73,7 +73,7 @@ usage() {
   snell endpoint [show] | set 主机 端口 | clear   Snell 客户端连接地址
   snell export info [--secret] | show [--secret] | secret   Snell 客户端信息 info 按需查询公网 IP 不需要先设置客户端连接地址 show 使用已设置的客户端连接地址 secret 显示 PSK --secret 在连接信息里直接给出 PSK
   lowmem status | detail | log [N]   网络与进程保护 (低内存环境, 针对 Snell, 默认关闭) 实时检测结果与各项是否生效 取证记录
-  resource status | enable | disable   资源管理 (APM 自身功能 默认检测到受支持的 Core 时自动启用 可随时关闭并持久记录 关闭后不再施加任何资源限制)
+  resource status | mode dynamic|fixed|off | choose | protect plan|enable|disable | recover | log   资源管理 (APM 自身功能 首次安装时 64 到 128 MiB 自动开启动态 128 MiB 及以上由你选择 可随时切换或关闭并持久记录)
   lowmem enable [--assume-own-netns] [--snell-sacrifice]   自动检测内存上限 TCP 缓冲 sshd 与 cgroup 只调整需要调整的项目 --assume-own-netns 声明独占网络命名空间 --snell-sacrifice 高级选项 OOM 时先终止 Snell
   lowmem disable   恢复原值 删除服务与设置文件
   manager check-update   检查 GitHub 最新正式 Release 只查询 不下载 非 root 也可以
@@ -106,7 +106,7 @@ case ${1:-help} in
         snell_cli "$@"
         _core_rc=$?
         # 资源管理是 APM 自己的功能 任何 Core 安装成功后都做一次首次检测 (没有适配层的 Core 不会被启用也不会被虚假宣称支持)
-        if [ "$_core_cmd" = install ] && [ "$_core_rc" -eq 0 ]; then resource_auto_detect || :; fi
+        if [ "$_core_cmd" = install ] && [ "$_core_rc" -eq 0 ]; then resource_auto_detect install || :; fi
         exit "$_core_rc"
         ;;
     anytls-gateway) shift; agw_cli "$@"; exit $? ;;
@@ -118,7 +118,7 @@ case ${1:-help} in
         _core_cmd=${1:-}
         singbox_cli "$@"
         _core_rc=$?
-        if [ "$_core_cmd" = install ] && [ "$_core_rc" -eq 0 ]; then resource_auto_detect || :; fi
+        if [ "$_core_cmd" = install ] && [ "$_core_rc" -eq 0 ]; then resource_auto_detect install || :; fi
         exit "$_core_rc"
         ;;
     help|--help|-h) usage ;;

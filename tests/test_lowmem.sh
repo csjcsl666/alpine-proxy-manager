@@ -537,4 +537,45 @@ printf '4096\t262144\t4194304\n' > "$A/proc/sys/net/ipv4/tcp_rmem"
 lm disable >/dev/null
 assert_eq "light: 管理员改过的 tcp_rmem 不被覆盖" "4096 262144 4194304" "$(tcp rmem)"
 
+# ============ 观察模式: 只启动取证守护 不修改任何系统参数 (资源管理的动态模式使用) ============
+printf '== 观察模式\n'
+A="$T_TMP/obs1"
+mk_lm "$A" $((64 * MIB)) "$HYT_R" "$HYT_W"
+mk_sshd "$A" 301 0 sshd
+out=$(lm enable --observe --plan)
+assert_contains "observe plan: 常驻观察守护" "$out" "常驻观察守护"
+assert_contains "observe plan: 不修改任何系统参数" "$out" "不修改任何系统参数"
+assert_contains "observe plan: tcp 不修改" "$out" "TCP 缓冲：不修改"
+assert_fail "observe plan: 没有写设置" test -e "$A/etc/alpine-proxy-manager/lowmem.conf"
+out=$(lm enable --observe --light)
+assert_contains "observe 与 light 互斥" "$out" "不能同时使用"
+BEFORE_R=$(tcp rmem)
+out=$(lm enable --observe)
+assert_eq "observe: tcp 没改" "$BEFORE_R" "$(tcp rmem)"
+assert_eq "observe: sshd 分数没改" 0 "$(cat "$A/proc/301/oom_score_adj")"
+CONF=$A/etc/alpine-proxy-manager/lowmem.conf
+assert_eq "observe: 模式 daemon" daemon "$(kv_get "$CONF" mode)"
+assert_eq "observe: tcp 关" off "$(kv_get "$CONF" tcp)"
+assert_eq "observe: ssh 关" off "$(kv_get "$CONF" ssh)"
+assert_eq "observe: 取证开" on "$(kv_get "$CONF" forensics)"
+assert_contains "observe: 服务脚本是常驻模式" "$(cat "$A/etc/init.d/apm-lowmem")" "supervise-daemon"
+assert_ok "observe: 加入开机" test -e "$A/etc/runlevels/default/apm-lowmem"
+assert_eq "observe: 原值文件里没有 tcp 项 (没有改)" "" "$(kv_get "$A/var/lib/alpine-proxy-manager/lowmem.orig" tcp_rmem_orig)"
+# 从观察模式升级到完整保护 (同为常驻模式 允许)
+out=$(lm enable)
+assert_eq "完整保护后 tcp 调整" "4096 131072 6291456" "$(tcp rmem)"
+assert_eq "完整保护后模式仍是 daemon" daemon "$(kv_get "$CONF" mode)"
+assert_eq "完整保护后 sshd 降分" -500 "$(cat "$A/proc/301/oom_score_adj")"
+# 恢复
+out=$(lm disable)
+assert_eq "disable 后 tcp 恢复原值" "$(printf '%s' "$HYT_R" | tr -s '\t ' ' ')" "$(tcp rmem)"
+assert_eq "disable 后 sshd 恢复" 0 "$(cat "$A/proc/301/oom_score_adj")"
+assert_fail "disable 后服务脚本删除" test -e "$A/etc/init.d/apm-lowmem"
+# 观察模式下再选轻量: 要求先 disable (不留下旧模式的进程)
+A="$T_TMP/obs2"
+mk_lm "$A" $((64 * MIB)) "$HYT_R" "$HYT_W"
+lm enable --observe >/dev/null
+out=$(lm enable --light)
+assert_contains "观察转轻量要求先 disable" "$out" "请先 lowmem disable"
 t_done
+

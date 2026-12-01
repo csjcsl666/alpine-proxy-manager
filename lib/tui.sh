@@ -1734,10 +1734,72 @@ $_t"
 }
 
 # ---- 资源管理 (APM 自身的系统级功能 不属于任何 Core) ----
-# 只调用 resource_* 公共入口 显示与动作都在 lib/resource.sh 里 TUI 不复制逻辑
+# 只调用 resource_* 公共入口 显示与动作都在 lib/resource.sh 里 TUI 只是管理入口 后台运行与 TUI 无关
+
+# 选择一个模式: 先显示将要发生的事 再确认 然后应用 (旧模式先安全停止并恢复)
+_tui_res_select() { # dynamic|fixed|off
+    local _msg
+    _tui_need_root || return 0
+    env_probe_memory 2>/dev/null
+    resource_scan_cores
+    _tui_clear
+    case $1 in
+        dynamic)
+            _tui_header "选择：动态资源管理"
+            printf '将安装并启动后台观察守护 (OpenRC 服务 apm-lowmem 常驻 约 1 MB 内存 不依赖 TUI)\n只观察与记录 OOM 事件 不修改 TCP 缓冲与 sshd 分数 不杀连接 不重启 Core 不限制连接数\n没有证据证明它能防止 OOM 它提供的是证据与预警\n' ;;
+        fixed)
+            _tui_header "选择：静态资源管理（固定比例）"
+            printf '将要修改的内容：\n'
+            _res_fixed_plan
+            printf '这是实验性参数 不是最佳值或安全上限 没有后台进程\n' ;;
+        off)
+            _tui_header "关闭资源管理"
+            printf '将停止后台观察守护 移除内存封顶 恢复 APM 修改过的设置 (不覆盖你之后改过的值)\n选择会被记住 重启与重装 Core 都不会自动重新开启 Core 配置与运行状态不受影响\n' ;;
+    esac
+    if [ "$1" != off ] && [ "$(resource_first_policy "${ENV_MEM_LIMIT:-0}")" = unsupported ]; then
+        printf '\n'
+        _res_low_warning
+        printf '\n'
+    fi
+    if [ "$(resource_mode)" != unset ] && [ "$(resource_mode)" != "$1" ]; then
+        printf '当前模式 %s 会先被安全停止并恢复 再应用新选择\n' "$(resource_mode_label "$(resource_mode)")"
+    fi
+    if tui_confirm "确认？"; then
+        _tui_do resource_apply_mode "$1" --yes
+        printf '%s\n' "$TUI_OUT"
+        _tui_page
+    fi
+}
+
+_tui_res_items() {
+    local _m _mark _k
+    _m=$(resource_mode)
+    for _k in dynamic fixed off; do
+        _mark=
+        [ "$_k" != "$_m" ] || _mark="（当前）"
+        case $_k in
+            dynamic) printf 'dynamic|动态资源管理%s：后台观察守护，只观察与记录\n' "$_mark" ;;
+            fixed) printf 'fixed|静态资源管理%s：固定比例，实验性，sing-box 下次启动生效\n' "$_mark" ;;
+            off) printf 'off|关闭资源管理%s\n' "$_mark" ;;
+        esac
+    done
+}
+
+# 一次性初始选择 (首次引入或从旧版本升级后还没有选择过时) 之后 APM 更新不再询问
+tui_resource_choose() {
+    _tui_clear
+    _tui_header "资源管理：初始选择（只询问这一次）"
+    printf '当前：%s\n选择之后 APM 更新不会再询问 随时可以在 资源管理 页修改或关闭\n\n' "$(resource_mode_label "$(resource_mode)")"
+    _res_set init_prompted=yes >/dev/null 2>&1 || :
+    tui_choose "$(_tui_res_items)" "暂不选择（保持当前，之后在 资源管理 页选择）"
+    case $TUI_KEY in
+        back|invalid) return 0 ;;
+        dynamic|fixed|off) _tui_res_select "$TUI_KEY" ;;
+    esac
+}
 
 tui_resource_menu() {
-    local _items _t _tier _p
+    local _items _p
     while :; do
         _tui_clear
         _tui_header "资源管理"
@@ -1745,25 +1807,24 @@ tui_resource_menu() {
         printf '%s\n' "$TUI_OUT"
         printf '\n'
         env_probe_memory 2>/dev/null
-        _tier=$(resource_tier "${ENV_MEM_LIMIT:-0}")
-        case $(resource_mode) in
-            auto) _t="off|关闭资源管理（恢复 APM 自己修改过的设置，记住这个选择，不会被自动重新开启）" ;;
-            *) _t="on|启用资源监控（只读，不修改系统参数）" ;;
-        esac
-        _items="$_t"
+        _items=$(_tui_res_items)
         _p=$(resource_protection)
         if [ "$_p" = on ]; then
             _items="$_items
 poff|关闭系统级保护（恢复 APM 修改过的参数，不覆盖你之后改过的值）"
-        elif resource_tier_protects "$_tier"; then
+        elif [ "$(resource_mode)" = dynamic ] || [ "$(resource_mode)" = fixed ]; then
             _items="$_items
 pon|开启低内存保护（先显示具体变更，确认后才修改系统参数）"
+        fi
+        if [ -n "$(_res_get switching 2>/dev/null)" ]; then
+            _items="$_items
+rec|恢复被中断的模式切换（清理专属改动，回到尚未选择）"
         fi
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
-            on) _tui_need_root || continue; _tui_clear; _tui_header "启用资源监控"; _tui_do resource_enable; _tui_page ;;
-            off) _tui_need_root || continue; _tui_clear; _tui_header "关闭资源管理"; _tui_do resource_disable; _tui_page ;;
+            dynamic|fixed|off) _tui_res_select "$TUI_KEY" ;;
+            rec) _tui_need_root || continue; _tui_clear; _tui_header "恢复"; _tui_do resource_recover; _tui_page ;;
             pon)
                 _tui_need_root || continue
                 _tui_clear
@@ -3758,11 +3819,16 @@ more|更多导出选项"
 tui_main_menu() {
     local _extra _note
     _note=
-    # 首次检测: 没有用户选择记录且有受支持的 Core 时自动启用资源管理 (用户关闭过则永远不会再开启) 结果不打断菜单
-    if command -v resource_auto_detect >/dev/null 2>&1; then
-        # 完整捕获输出再取第一行 不能用管道截断 否则写端被 SIGPIPE 会让保护只应用一半
-        _note=$(resource_auto_detect 2>&1)
-        _note=$(printf '%s\n' "$_note" | sed -n 1p)
+    # 首次检测 (只记录 不替用户选择) 与一次性初始选择: 还没有完成首次选择时只主动提示一次 之后只在主菜单提示一行
+    if command -v resource_auto_detect >/dev/null 2>&1 && [ "${APM_RESOURCE_AUTO:-1}" != 0 ]; then
+        resource_auto_detect passive >/dev/null 2>&1
+        if resource_pending_choice; then
+            if env_is_root && resource_should_prompt; then
+                tui_resource_choose
+            else
+                _note='资源管理：尚未完成首次选择，请进入 资源管理 页选择（只需一次）'
+            fi
+        fi
     fi
     while :; do
         _tui_clear_hard

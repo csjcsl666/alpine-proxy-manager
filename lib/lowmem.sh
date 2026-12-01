@@ -616,6 +616,7 @@ _lm_init_ours() { [ -f "$(env_path "$LM_INIT")" ] && grep -q '^# apm-managed: ap
 lowmem_enable() {
     local _tcp _ssh _for _was _kept _sac _plan
     LM_LIGHT=no
+    LM_OBSERVE=no
     LM_ASSUME_NS=no
     _sac=no
     _plan=no
@@ -623,12 +624,17 @@ lowmem_enable() {
         case $1 in
             --plan) _plan=yes ;;
             --light) LM_LIGHT=yes ;;
+            --observe) LM_OBSERVE=yes ;;
             --assume-own-netns) LM_ASSUME_NS=yes ;;
             --snell-sacrifice) _sac=yes ;;
             *) apm_err "未知参数: $1"; return 2 ;;
         esac
         shift
     done
+    if [ "$LM_OBSERVE" = yes ] && { [ "$LM_LIGHT" = yes ] || [ "$_sac" = yes ]; }; then
+        apm_err "--observe 与 --light 或 --snell-sacrifice 不能同时使用"
+        return 2
+    fi
     if [ "$LM_LIGHT" = yes ] && [ "$_sac" = yes ]; then
         apm_err "--light 不启动常驻进程 与需要常驻进程持续设置的 --snell-sacrifice 不能同时使用"
         return 2
@@ -643,6 +649,16 @@ lowmem_enable() {
     if [ "$LM_LIGHT" = yes ]; then
         LM_P_FOR=off
         LM_P_FOR_NOTE="轻量模式不启动常驻取证进程 历史 OOM 计数可从 memory.events 读取"
+    fi
+    # 观察模式 只启动取证守护 (读 memory.events 记录 OOM) 不修改任何系统参数 不动 TCP 缓冲与 sshd 分数
+    if [ "$LM_OBSERVE" = yes ]; then
+        LM_P_TCP=off
+        LM_P_RMEM_T=
+        LM_P_WMEM_T=
+        LM_P_TCP_NOTE="观察模式不修改"
+        LM_P_SSH=off
+        LM_P_SSH_NOTE="观察模式不修改"
+        LM_P_SAC=off
     fi
     _was=false
     lm_enabled && _was=true
@@ -694,7 +710,9 @@ lowmem_enable() {
             printf '  TCP 缓冲：不修改\n'
         fi
         if [ "$_ssh" = on ]; then printf '  sshd 进程的 oom_score_adj：降到 %s（只降低 sshd 相关进程 原值保存 可恢复）\n' "$LM_SSH_ADJ"; else printf '  sshd 的 oom_score_adj：不修改\n'; fi
-        if [ "$LM_LIGHT" = yes ]; then
+        if [ "$LM_OBSERVE" = yes ]; then
+            printf '  OpenRC 服务 apm-lowmem：常驻观察守护 加入 default 运行级别 只读 cgroup 的 memory.events 在 OOM 时记录内存组成 不修改任何系统参数（实测常驻约 0.9 到 1.3 MB 稳态 CPU 为 0 不 fork）\n'
+        elif [ "$LM_LIGHT" = yes ]; then
             printf '  OpenRC 服务 apm-lowmem：一次性服务 加入 default 运行级别 开机时应用上面的设置后立即退出 没有常驻进程 没有后台轮询 不做内存取证\n'
         elif [ "$_for" = on ]; then
             printf '  OpenRC 服务 apm-lowmem：常驻服务 加入 default 运行级别 在 OOM 时记录内存组成 并持续维护 sshd 的分数（旧版模式 实测 64 MiB 下常驻约 1.3 MB 稳态 CPU 为 0 不 fork）\n'
@@ -705,7 +723,7 @@ lowmem_enable() {
         return 0
     fi
     # 原值只在第一次启用时保存，重复启用不覆盖
-    if [ "$_kept" = no ] && { [ "$_was" != true ] || [ ! -f "$(_lm_orig)" ]; }; then
+    if [ "$LM_OBSERVE" != yes ] && [ "$_kept" = no ] && { [ "$_was" != true ] || [ ! -f "$(_lm_orig)" ]; }; then
         _lm_write_orig || { apm_err "无法保存原始设置，没有做任何修改"; return 1; }
     fi
     if [ "$_tcp" = on ]; then
