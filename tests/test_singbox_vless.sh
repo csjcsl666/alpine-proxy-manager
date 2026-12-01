@@ -420,6 +420,12 @@ rm -f "$K/tls_fail"
 rm -f "$A/usr/bin/openssl"
 assert_contains "没有 openssl 时 TLS 未检查而不是失败" "$("$PM" doctor 2>&1)" "VLESS-01 TLS：未检查 (没有 openssl, doctor 不自动安装)"
 assert_fail "doctor 没有安装 openssl" test -e "$A/usr/bin/openssl"
+# Alpine 的 busybox timeout 超时返回 143 而不是 coreutils 的 124 连接已建立并被超时终止仍应判为 TCP 正常
+mkdir -p "$T_TMP/bbshim"
+printf '#!/bin/sh\n/usr/bin/timeout "$@"\nrc=$?\n[ "$rc" = 124 ] && exit 143\nexit "$rc"\n' > "$T_TMP/bbshim/timeout"
+chmod +x "$T_TMP/bbshim/timeout"
+printf '#!/bin/sh\necho "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256"\n' > "$A/usr/bin/openssl"; chmod +x "$A/usr/bin/openssl"
+assert_contains "busybox 风格的 timeout (143) 下 TCP 仍判为正常" "$(PATH="$T_TMP/bbshim:$PATH" "$PM" doctor 2>&1)" "VLESS-01 TCP：正常"
 "$PM" sing-box disable VLESS-01 >/dev/null 2>&1
 assert_not_contains "禁用的实例不诊断" "$("$PM" doctor 2>&1)" "REALITY 握手目标诊断"
 ready o2

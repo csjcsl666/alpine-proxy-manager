@@ -159,7 +159,8 @@ _rpt_reality_diag() {
             _out=$(timeout 5 "$_bin" tools connect "$_hs:$_hp" < /dev/null 2>&1)
             _rc=$?
             case $_rc in
-                124|0) printf '  %s TCP：正常\n' "$_id" ;;
+                # coreutils 的 timeout 超时返回 124 busybox 返回 143 都表示连接已建立并保持
+                124|143|0) printf '  %s TCP：正常\n' "$_id" ;;
                 *) printf '  %s TCP：警告 (无法连接 %s:%s %s)\n' "$_id" "$_hs" "$_hp" "$(printf '%s' "$_out" | sed 's/\x1b\[[0-9;]*m//g' | tail -n 1 | cut -c1-100)" ;;
             esac
         else

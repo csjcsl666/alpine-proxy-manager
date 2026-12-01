@@ -46,7 +46,7 @@ PIDS=
 PID_hs=
 PID_server=
 cleanup() { for p in $PIDS; do kill "$p" 2>/dev/null; done; }
-trap 'cleanup; t_exit' EXIT
+trap '_rc=$?; cleanup; ( exit "$_rc" ); t_exit' EXIT
 start() { # 名称 参数...
     _n=$1; shift
     "$@" > "$W/$_n.log" 2>&1 &

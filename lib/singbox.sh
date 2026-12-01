@@ -385,7 +385,8 @@ _sb_reality_pair_check() { # PRIVATE PUBLIC
     wait "$_srv" 2>/dev/null
     rm -rf -- "$_w"
     case $_rc in
-        124|0) return 0 ;;
+        # 超时终止 coreutils 的 timeout 返回 124 Alpine 的 busybox timeout 返回 143 (128 加 SIGTERM) 都表示握手成功后连接一直保持
+        124|143|0) return 0 ;;
         *)
             if printf '%s' "$_out" | grep -q 'unknown authority'; then return 1; fi
             printf '核对没有得到明确结果 (退出码 %s)' "$_rc"
