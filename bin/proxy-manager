@@ -14,7 +14,7 @@ if [ "${1:-}" = sing-box ] && [ "${2:-}" = health ] && [ "${3:-}" = run ]; then
     exec sh "$APM_HOME/lib/sbhealth-daemon.sh"
 fi
 
-for _m in common environment state core model policy txn report client snell snellnet snellstls compat anytlsgw singbox sbhealth manager lowmem tui; do
+for _m in common environment state core model policy txn report client snell snellnet snellstls compat anytlsgw singbox sbhealth manager lowmem ecn tui; do
     # shellcheck source=/dev/null
     . "$APM_HOME/lib/$_m.sh" || { echo "加载 lib/$_m.sh 失败" >&2; exit 1; }
 done
@@ -80,6 +80,7 @@ usage() {
   lowmem status | detail | log [N]   网络与进程保护 (低内存环境, 针对 Snell, 默认关闭) 实时检测结果与各项是否生效 取证记录
   lowmem enable [--assume-own-netns] [--snell-sacrifice]   自动检测内存上限 TCP 缓冲 sshd 与 cgroup 只调整需要调整的项目 --assume-own-netns 声明独占网络命名空间 --snell-sacrifice 高级选项 OOM 时先终止 Snell
   lowmem disable   恢复原值 删除服务与设置文件
+  ecn status | ecn set 0|1|2 | ecn off|active|passive | ecn restore   ECN 管理 查看 tcp_ecn 与 tcp_ecn_fallback 运行时切换 (只改运行时 不写 sysctl 配置) 恢复原值 用 ss -tie 检查已建立连接的实际协商
   manager check-update   检查 GitHub 最新正式 Release 只查询 不下载 非 root 也可以
   manager update         更新 Manager 本身 只用最新正式 Release 复用安装器 需要 root 不重启 Snell 与 sing-box
   tui           统一 TUI 管理界面 (交互式终端中直接运行 proxy-manager 也会进入)
@@ -109,6 +110,7 @@ case ${1:-help} in
     anytls-gateway) shift; agw_cli "$@"; exit $? ;;
     manager) shift; manager_cli "$@"; exit $? ;;
     lowmem) shift; lowmem_cli "$@"; exit $? ;;
+    ecn) shift; ecn_cli "$@"; exit $? ;;
     sing-box|singbox) shift; singbox_cli "$@"; exit $? ;;
     help|--help|-h) usage ;;
     *) apm_err "未知命令: $1"; usage >&2; exit 2 ;;

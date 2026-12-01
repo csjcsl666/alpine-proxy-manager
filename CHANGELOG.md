@@ -27,6 +27,10 @@
 - 全新安装的配置会显式写入 `mode` 与 `dns-ip-preference` 默认值 (与官方向导生成的模板一致)
 - 有 Public Endpoint 时 `snell export info` 以它为准 之前一律按需查询公网 IP
 
+### ECN 管理
+
+- ECN 管理 主菜单一级入口 `ECN 管理` 与命令 `apm ecn status|set 0|1|2|restore` 系统级功能 不依赖任何代理 Core 只改运行时 `net.ipv4.tcp_ecn` 修改前保存原值并可恢复 显示 `tcp_ecn_fallback` 用 `ss -tie` 统计已建立连接的 ECN 协商 区分 `ecn` 与 `ecnseen` 没有活动连接时显示无可检测连接
+
 ## v0.9.7
 
 Snell 多地址监听 IPv4 IPv6 双栈完整支持

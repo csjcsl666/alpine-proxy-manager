@@ -965,6 +965,36 @@ _tui_overview() {
     _tui_resources
 }
 
+# ECN 管理 (主菜单一级入口, 直接管理内核 TCP 参数, 不依赖任何代理 Core): 页首实时显示配置与一次连接检查, 选项切换运行时模式或恢复原值 (只改 net.ipv4.tcp_ecn, 不写配置文件)
+tui_ecn_menu() {
+    while :; do
+        _tui_clear
+        _tui_header "ECN 管理"
+        _tui_do ecn_status
+        printf '\n'
+        tui_choose "off|关闭 ECN（tcp_ecn=0）
+active|主动收发（tcp_ecn=1）
+passive|被动接受（tcp_ecn=2）
+restore|恢复切换前的原值" "返回"
+        case $TUI_KEY in
+            back) return 0 ;;
+            off) _tui_ecn_apply set 0 ;;
+            active) _tui_ecn_apply set 1 ;;
+            passive) _tui_ecn_apply set 2 ;;
+            restore) _tui_ecn_apply restore ;;
+        esac
+        [ "${TUI_EOF:-0}" != 1 ] || return 0
+    done
+}
+
+# 执行并显示结果; 非 root 时 ecn_set 与 ecn_restore 自己给出手动命令, 不假装成功
+_tui_ecn_apply() { # set N | restore
+    _tui_clear
+    _tui_header "ECN 管理"
+    if [ "$1" = restore ]; then _tui_do ecn_restore; else _tui_do ecn_set "$2"; fi
+    _tui_done
+}
+
 tui_status_menu() {
     while :; do
         _tui_clear
@@ -3961,7 +3991,8 @@ tui_main_menu() {
         _tui_clear_hard
         _tui_header "Alpine Proxy Manager"
         printf '版本：%s\nBuild：%s\n\n' "$(apm_version)" "$(apm_build)"
-        printf '%s\n\n' "$(_tui_mem_text)"
+        # 内存行与 Core 状态之间不空行: 主菜单有 7 个入口 为了在 24 行终端里提示符仍在第 20 行 (见下面的刷新说明)
+        printf '%s\n' "$(_tui_mem_text)"
         printf 'Core 状态：\n'
         _tui_core_line snell
         _tui_core_line singbox
@@ -3977,7 +4008,8 @@ singbox|sing-box
 anytlsgw|AnyTLS Gateway
 status|状态与诊断
 log|日志
-manager|Manager 管理" "退出"
+manager|Manager 管理
+ecn|ECN 管理" "退出"
         # 离开主菜单后立即停止刷新, 子菜单不受影响
         TUI_TICK_ON=0
         case $TUI_KEY in
@@ -3989,6 +4021,7 @@ manager|Manager 管理" "退出"
             status) tui_status_menu ;;
             log) tui_log_menu ;;
             manager) tui_manager_menu ;;
+            ecn) tui_ecn_menu ;;
         esac
         TUI_TICK_ON=0
         [ "$TUI_EXIT" != 1 ] || return 0
