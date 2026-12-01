@@ -341,7 +341,10 @@ _sb_reality_pair_check() { # PRIVATE PUBLIC
     _need=${APM_SB_PAIR_MINAVAIL_KIB:-98304}
     if [ "$_need" -gt 0 ]; then
         _a=$(awk '/^MemAvailable:/ { print $2; exit }' "$(env_path /proc/meminfo)" 2>/dev/null)
-        [ -n "$_a" ] && [ "$_a" -ge "$_need" ] || { printf '可用内存不足 (需要至少 %s KiB, 当前 %s KiB), 为避免内存压力没有做核对' "$_need" "${_a:-未知}"; return 2; }
+        if [ -z "$_a" ] || [ "$_a" -lt "$_need" ]; then
+            printf '可用内存不足 (需要至少 %s KiB, 当前 %s KiB), 为避免内存压力没有做核对' "$_need" "${_a:-未知}"
+            return 2
+        fi
     fi
     _snell_ensure_staging || { printf '无法创建临时目录'; return 2; }
     _w=$SNELL_STAGING/pair
@@ -2982,9 +2985,9 @@ singbox_uninstall() {
 # 只看已启用且类型已知的实例 每行 实例ID<TAB>原因, 没有问题则无输出
 #   配置无效: 单个实例文件校验失败 (取第一条原因 去掉文件路径)
 #   端口冲突: 与另一个已启用实例在同一传输层 同一端口 地址重叠 (手工编辑实例文件才会出现 add 与 set 会拒绝) 两个实例各报一次
-_sb_instance_problems() { # [DIR 默认正式实例目录]
+_sb_instance_problems() { # 只看正式实例目录
     local _d _f _id _t _pr _o _msg
-    _d=${1:-$(state_instances_dir)}
+    _d=$(state_instances_dir)
     for _f in $(state_list_confs "$_d"); do
         [ "$(kv_get "$_f" enabled)" = true ] || continue
         _t=$(kv_get "$_f" type)

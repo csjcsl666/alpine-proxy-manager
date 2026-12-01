@@ -862,7 +862,7 @@ snell_install() {
     _snell_valid_dnspref "$_dnspref" || { apm_err "--dns-ip-preference 取值无效: $_dnspref (官方取值: $SNELL_DNS_PREFS)"; return 2; }
     [ -z "$_name" ] || _snell_valid_name "$_name" || { apm_err "--name 无效 (1 到 64 个字符 不含控制字符)"; return 2; }
     if [ -n "$_phost" ] || [ -n "$_pport" ]; then
-        [ -n "$_phost" ] && [ -n "$_pport" ] || { apm_err "--public-host 与 --public-port 必须同时给出"; return 2; }
+        if [ -z "$_phost" ] || [ -z "$_pport" ]; then apm_err "--public-host 与 --public-port 必须同时给出"; return 2; fi
         client_host_norm "$_phost" >/dev/null 2>&1 || { apm_err "--public-host 无效"; return 2; }
         is_port "$_pport" || { apm_err "--public-port 无效 (1 到 65535)"; return 2; }
     fi
