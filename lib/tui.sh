@@ -4173,10 +4173,9 @@ tui_main_menu() {
         _tui_core_line anytlsgw
         _extra=0
         if ! env_is_root; then _tui_warn "当前不是 root，只能查看，写操作不可用"; _extra=$((_extra + 1)); fi
-        _tui_rule
         if [ -n "$_note" ]; then printf '%s\n' "$_note"; _note=; _extra=$((_extra + 1)); fi
         # 清屏后提示符固定在第 21 行, 警告与提示各多一行
-        _tui_tick_init $((23 + _extra))
+        _tui_tick_init $((22 + _extra))
         tui_choose "snell|Snell
 singbox|sing-box
 anytlsgw|AnyTLS Gateway
