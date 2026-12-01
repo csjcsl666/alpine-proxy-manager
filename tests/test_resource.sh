@@ -688,10 +688,17 @@ while [ "$i" -lt 5 ]; do
     printf '7\n0\n0\n' | ( tui_run ) >/dev/null 2>&1
     i=$((i + 1))
 done
-# 统计本测试 shell 的子进程: ps 必须在主 shell 里直接运行并写到文件 (放进命令替换时 bash 的替换子 shell 自己就是 $$ 的子进程, 会永远数到 1)
-# 只排除 ps 这个测量进程本身, 遗留的 sh bash sleep 等一律计入
-# 不能用 $(kids) 调用: 那样 ps 的父进程是替换子 shell, 结果写入变量 KIDS_N
-kids() { ps -o comm= --ppid $$ > "$T_TMP/kids.out" 2>/dev/null; KIDS_N=$(awk '$1 != "ps" { n++ } END { print n + 0 }' "$T_TMP/kids.out"); }
+# 统计本测试 shell 的直接子进程 (不依赖 ps 的 --ppid: Alpine 的 busybox ps 不支持它 之前的写法在 CI 上永远数到 0 是空转断言)
+# 直接读 /proc/*/stat 的父进程号 排除读取用的子 shell 自己 (它在遍历列表确定之后才创建)
+# 结果写入变量 KIDS_N 不能用 $(kids) 调用 否则替换子 shell 会成为被统计的对象
+kids() {
+    local _s _pp
+    KIDS_N=0
+    for _s in /proc/[0-9]*/stat; do
+        _pp=$(sed -n 's/^[0-9]* (.*) [A-Za-z] \([0-9]*\) .*/\1/p' "$_s" 2>/dev/null)
+        [ "$_pp" = "$$" ] && KIDS_N=$((KIDS_N + 1))
+    done
+}
 kids
 assert_eq "反复打开资源管理页后没有遗留子进程" 0 "$KIDS_N"
 # 反向对照: 真有遗留的子进程时这个检查必须能检出, 否则它什么都证明不了
