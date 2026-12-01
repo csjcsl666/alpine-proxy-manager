@@ -175,7 +175,7 @@ assert_eq "拒绝重启时没有调用 restart" 0 "$(count_calls restart)"
 assert_ok "拒绝重启后仍运行" running
 # 不认识类型的实例不阻止更新 (更新不重新生成配置)
 rm -f "$I/Bad-01.conf"
-printf 'id=V-01\nname=V-01\ntype=vless\nenabled=true\nlisten=::\nlisten_port=20999\n' > "$I/V-01.conf"
+printf 'id=V-01\nname=V-01\ntype=trojan\nenabled=true\nlisten=::\nlisten_port=20999\n' > "$I/V-01.conf"
 OUT=$("$PM" sing-box update --force 2>&1)
 assert_eq "不认识类型的实例不阻止更新" 0 $?
 assert_contains "更新完成" "$OUT" "更新完成并已验证"

@@ -311,7 +311,7 @@ ports_of() { # 输出 "协议 端口" 每行一个
         sing-box)
             # 输出 协议 端口 地址十六进制, 具体 IPv4 地址按 /proc/net 的小端写法, 通配地址为 00000000
             awk '
-                /"type": *"(anytls|hysteria2|tuic|shadowsocks)"/ { t = ($0 ~ /anytls/) ? "tcp" : (($0 ~ /shadowsocks/) ? "both" : "udp"); h = "00000000"; next }
+                /"type": *"(anytls|vless|hysteria2|tuic|shadowsocks)"/ { t = ($0 ~ /anytls|vless/) ? "tcp" : (($0 ~ /shadowsocks/) ? "both" : "udp"); h = "00000000"; next }
                 /"listen":/ && t != "" {
                     a = $0; sub(/.*"listen": *"/, "", a); sub(/".*/, "", a)
                     if (split(a, o, ".") == 4) h = sprintf("%02X%02X%02X%02X", o[4], o[3], o[2], o[1])
@@ -660,6 +660,14 @@ case \$1 in
         ;;
     generate)
         [ ! -e "\$K/gen_fail" ] || exit 1
+        # reality-keypair: 与官方一致的两行输出, 43 个字符的 base64url, 每次随机 (私钥与公钥在模拟里不配对, 只用于格式与流程测试)
+        if [ "\$2" = reality-keypair ]; then
+            [ ! -e "\$K/gen_fail" ] || exit 1
+            pk=\$(head -c 32 /dev/urandom | base64 | tr -d '\\n=' | tr '+/' '-_')
+            pb=\$(head -c 32 /dev/urandom | base64 | tr -d '\\n=' | tr '+/' '-_')
+            printf 'PrivateKey: %s\\nPublicKey: %s\\n' "\$pk" "\$pb"
+            exit 0
+        fi
         # APM_FAKE_REAL_CERT=1 且宿主机有 openssl 时生成真实证书 (CN 与 DNS SAN 都是该名称, 与官方 sing-box generate tls-keypair 一致), 用来测试证书解析与 SNI
         if [ -n "\${APM_FAKE_REAL_CERT:-}" ] && command -v openssl >/dev/null 2>&1; then
             d=\$(mktemp -d)

@@ -13,6 +13,7 @@
 
 ### 新增
 
+- VLESS 协议实例 (未发布) 只支持 原生 TCP 加 REALITY 加 `xtls-rprx-vision` 一种组合 撤销此前对 VLESS REALITY 的不支持决定 (D56) 使用官方 sing-box 不引入其他 Core 不修改 Core 生命周期 `sing-box add vless` 凭据是 UUID 加 REALITY 密钥对 加 short id 私钥自动生成并只保存在服务端 导出与显示都不含私钥 可手动提供 (私钥从标准输入 必须同时给出公钥) 握手目标默认 `www.cloudflare.com` 可指定 `set` 支持 uuid handshake-server short-id reality-key server-name 导出 sing-box 客户端 JSON 与分享链接 `--embed-cert` 与客户端单独设置 SNI 对它不适用 与其他四协议共存 端口冲突 SOCKS 出口 目标访问限制 事务回滚 降级保护都沿用 真实 sing-box 1.13.14 1.13.21 1.14.6 上验证了 REALITY 握手 10 MiB 双向传输 并发 错误凭据拒绝 探测转发 握手目标故障 (见 tests/official-singbox-vless-smoke.sh) 资源管理 基础适配 (GOMEMLIMIT 静态模式与监控) 与协议无关 同样适用 动态闭环支持 未验证 不得套用其他协议的连接数
 - 资源管理的模式与首次安装 (未发布) 三个选项 动态 (后台观察守护 只观察与记录 不是闭环自适应 不改系统参数 不杀连接 不重启 Core) 静态 (固定比例 sing-box 的 GOMEMLIMIT 写入 conf.d 带标记块 下次启动生效 实验性 64 MiB 档 62.5 percent 128 MiB 档 70 percent 其他档位不设) 关闭 首次安装 有效内存 60 MiB 到 128 MiB (不含) 自动开启动态 128 MiB 及以上不自动开启 提供一次性选择 低于 60 MiB 不自动启用 可手动开启 需要确认风险 全部按字节比较 标称 128 MB 实际约 122 MiB 仍自动开启动态 选择持久化 APM 更新 Core 安装卸载 purge 都不覆盖 完成首次选择后更新不再询问 模式切换先安全停止并恢复旧模式 再应用新模式 被中断时可恢复 状态页显示实际检测到的 MiB 与归属档位 守护是否运行 保护状态 最近资源事件
 - 资源管理的定位 (未发布) 它是 APM 全局内置功能 与 Snell sing-box 同属一级菜单 不属于任何 Core 子菜单或命令 任何 Core 安装成功后都做一次首次检测 没有适配层的 Core (目前是 Snell) 页面明确显示暂不支持 入口不会因为只装了 Snell 而隐藏 用户关闭后卸载 purge 重装 Core 都不会覆盖关闭选择
 - 资源管理 (未发布) APM 自身的系统级功能 主菜单独立入口 7 资源管理 不属于任何 Core 命令 `proxy-manager resource status | enable | disable | protect plan | protect enable [--yes] | protect disable | log` 两层架构 公共层 (档位分类 资源状态 启用关闭 持久选择) 与 Core 适配层 (1.0.0 只有 sing-box 其他 Core 明确显示暂不支持 不套用 sing-box 的策略)

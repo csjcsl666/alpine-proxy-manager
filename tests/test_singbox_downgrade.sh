@@ -29,12 +29,12 @@ mkdir -p "$G"
 printf 'id=A-01\nname=A-01\ntype=anytls\nenabled=true\nlisten=::\nlisten_port=20001\ncredential.password=PasswordNumberOne0123456789abc\ntls.mode=self-signed\ntls.server_name=apm.local\ntls.certificate_path=/etc/sing-box/tls/A-01.crt\ntls.key_path=/etc/sing-box/tls/A-01.key\ntransport.type=tcp\n' > "$G/A-01.conf"
 assert_eq "只有已知类型 没有未知" "" "$(_sb_unknown_types "$G")"
 assert_contains "只有已知类型 生成成功" "$(sb_generate_config "$G" 2>&1)" '"tag": "A-01"'
-printf 'id=V-01\nname=V-01\ntype=vless\nenabled=true\nlisten=::\nlisten_port=20002\n' > "$G/V-01.conf"
-assert_eq "识别出未知类型" "V-01:vless" "$(_sb_unknown_types "$G")"
+printf 'id=V-01\nname=V-01\ntype=trojan\nenabled=true\nlisten=::\nlisten_port=20002\n' > "$G/V-01.conf"
+assert_eq "识别出未知类型" "V-01:trojan" "$(_sb_unknown_types "$G")"
 OUT=$(sb_generate_config "$G" 2>&1); RC=$?
 assert_eq "有未知类型时生成失败" 1 "$RC"
 assert_contains "说明原因" "$OUT" "不认识的实例类型"
-assert_contains "列出实例与类型" "$OUT" "实例 V-01 类型 vless"
+assert_contains "列出实例与类型" "$OUT" "实例 V-01 类型 trojan"
 assert_contains "给出出路" "$OUT" "sing-box delete"
 assert_not_contains "失败时不输出半截配置" "$OUT" '"inbounds"'
 printf 'id=E-01\nname=E-01\ntype=\nenabled=true\n' > "$G/E-01.conf"
@@ -45,7 +45,7 @@ ready d1
 "$PM" sing-box add anytls --name Known-01 --port 20443 >/dev/null 2>&1
 CFG_BEFORE=$(CFG)
 assert_contains "已知实例在配置里" "$CFG_BEFORE" '"tag": "Known-01"'
-mkunknown Future-01 vless
+mkunknown Future-01 trojan
 
 OUT=$("$PM" sing-box list 2>&1)
 assert_contains "list 标出类型未知" "$OUT" "类型未知"

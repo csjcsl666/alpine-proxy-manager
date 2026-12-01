@@ -2676,6 +2676,7 @@ _tui_type_label() {
         hysteria2) printf 'Hysteria2' ;;
         tuic) printf 'TUIC' ;;
         shadowsocks) printf 'Shadowsocks' ;;
+        vless) printf 'VLESS（REALITY）' ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -2753,7 +2754,8 @@ _tui_add_menu() {
     tui_choose "anytls|AnyTLS
 hysteria2|Hysteria2
 tuic|TUIC
-shadowsocks|Shadowsocks" "返回"
+shadowsocks|Shadowsocks
+vless|VLESS（REALITY + Vision）" "返回"
     [ "$TUI_KEY" = back ] || _tui_add_instance "$TUI_KEY"
 }
 
@@ -2895,6 +2897,16 @@ _tui_add_instance() { # 协议
             [ -z "$TUI_IN" ] || set -- "$@" --server-name "$TUI_IN"
             ;;
     esac
+    if [ "$_t" = vless ]; then
+        tui_ask "REALITY 握手目标（需要支持 TLS 1.3 的真实站点域名，留空使用默认 $SB_REALITY_DEFAULT_HS）："
+        [ -z "$TUI_IN" ] || set -- "$@" --handshake-server "$TUI_IN"
+        tui_ask "UUID（留空自动生成）："
+        [ -z "$TUI_IN" ] || set -- "$@" --uuid "$TUI_IN"
+        printf '提示：REALITY 私钥与 short id 自动生成，私钥只保存在服务端\n'
+        _tui_do singbox_cli add "$_t" "$@"
+        _tui_page
+        return 0
+    fi
     if [ "$_t" = tuic ]; then
         tui_ask "UUID（留空自动生成）："
         [ -z "$TUI_IN" ] || set -- "$@" --uuid "$TUI_IN"
@@ -2926,6 +2938,7 @@ _tui_inst_header() { # FILE
     printf '状态：%s\n' "$(_tui_inst_state "$1")"
     printf '监听端口：%s\n' "$(_tui_listen_port_text "$1")"
     if _sb_type_tls "$_t"; then printf 'TLS 服务名（SNI）：%s\n' "$(kv_get "$1" tls.server_name)"; fi
+    if _sb_type_reality "$_t"; then printf 'REALITY 握手目标：%s:%s（服务名 %s）\n' "$(kv_get "$1" tls.handshake_server)" "$(kv_get "$1" tls.handshake_port)" "$(kv_get "$1" tls.server_name)"; fi
     _tui_exit_parts "$1"
     if [ -z "$TUI_X_NAME" ]; then
         printf '出口：直连\n'
@@ -2981,6 +2994,25 @@ _tui_inst_edit() { # ID KEY
             _pw=
             _tui_page
             ;;
+        handshake-server)
+            _tui_need_root || return 0
+            tui_ask "新的握手目标（域名，留空取消）："
+            [ -n "$TUI_IN" ] || return 0
+            _tui_do singbox_cli set "$1" handshake-server "$TUI_IN"
+            _tui_page
+            ;;
+        short-id)
+            _tui_need_root || return 0
+            tui_confirm "将自动生成新的 short id，旧 short id 的客户端会无法连接" || { _tui_pause; return 0; }
+            _tui_do singbox_cli set "$1" short-id --generate
+            _tui_page
+            ;;
+        reality-key)
+            _tui_need_root || return 0
+            tui_confirm "将自动生成新的 REALITY 密钥对，旧公钥的客户端会立即无法连接" || { _tui_pause; return 0; }
+            _tui_do singbox_cli set "$1" reality-key --generate
+            _tui_page
+            ;;
         method)
             _tui_need_root || return 0
             tui_ask "method（$SB_SS_METHODS，留空取消）："
@@ -3015,10 +3047,16 @@ tui_instance_menu() { # ID
 port|修改监听端口"
         if _sb_type_tls "$_t"; then _items="$_items
 server-name|修改 TLS 服务名（SNI）"; fi
+        if [ "$_t" = vless ]; then _items="$_items
+uuid|修改 UUID
+handshake-server|修改 REALITY 握手目标
+short-id|更换 short id
+reality-key|更换 REALITY 密钥对"; fi
         if [ "$_t" = tuic ]; then _items="$_items
 uuid|修改 UUID
 congestion-control|修改拥塞控制"; fi
-        if [ "$_t" = shadowsocks ]; then
+        if [ "$_t" = vless ]; then :
+        elif [ "$_t" = shadowsocks ]; then
             _items="$_items
 method|修改 method 与密钥"
         else
@@ -3037,7 +3075,7 @@ delete|删除实例"
                 if [ "$(kv_get "$_f" enabled)" = true ]; then _tui_do singbox_cli disable "$1"; else _tui_do singbox_cli enable "$1"; fi
                 _tui_done
                 ;;
-            port|server-name|congestion-control|uuid|password|method) _tui_inst_edit "$1" "$TUI_KEY" ;;
+            port|server-name|congestion-control|uuid|password|method|handshake-server|short-id|reality-key) _tui_inst_edit "$1" "$TUI_KEY" ;;
             policy) tui_policy_menu "$1" ;;
             export) tui_export_menu "$1" ;;
             delete)

@@ -55,13 +55,15 @@ usage() {
   sing-box start | stop | restart
   sing-box update [标签] [--force]     更新二进制 先用新二进制检查当前配置 失败自动回滚
   sing-box uninstall [--purge]         卸载 默认保留配置 证书 日志与实例
-  sing-box add anytls|hysteria2|tuic|shadowsocks [--name ID] [--port N | --listen ADDR] [--password-stdin]
+  sing-box add anytls|hysteria2|tuic|shadowsocks|vless [--name ID] [--port N | --listen ADDR] [--password-stdin]
                 [--server-name 名 (TLS 协议)] [--uuid UUID --congestion-control cubic|new_reno|bbr (tuic)]
                 [--method 方法 (shadowsocks, 默认 2022-blake3-aes-128-gcm)]
+                [--handshake-server 域名 --handshake-port N --short-id 十六进制 --uuid UUID (vless REALITY+Vision, 私钥自动生成, 手动用 --private-key-stdin --public-key 公钥)]
   sing-box list | show ID
   sing-box enable ID | disable ID | delete ID
   sing-box set ID port|listen|server-name|congestion-control 值 | set ID uuid UUID|--generate
   sing-box set ID password --stdin|--generate | set ID method 方法 [--stdin|--generate]
+  sing-box set ID handshake-server 域名 [端口] | short-id 十六进制|--generate | reality-key --generate|--stdin 公钥 (vless)
   sing-box access ID [show|unrestricted|allowlist|clear | add 地址 端口 | delete 地址 端口]  目标访问限制 (按实例, 跨协议)
   sing-box socks list | show 名称 | add --server 地址 --port 端口 (--no-auth | --username 名 --password-stdin) [--name 名称]
   sing-box socks set 名称 server|port|no-auth|credential 用户名 --password-stdin|password --password-stdin
