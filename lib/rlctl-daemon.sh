@@ -490,7 +490,10 @@ cmd_run() {
                     [ "$_want" -le "$_target" ] || _want=$_target
                 fi
                 [ "$_want" -le "$ORIG_SOFT" ] || _want=$ORIG_SOFT
-                [ "$_want" -ge $((F + SPARE)) ] || _want=$((F + SPARE))
+                # 压力期间不抬高下限 soft 保持冻结 否则会随 FD 数逐 tick 上爬 突发连接把内存推过上限
+                if [ "$_prs" != yes ] || [ "$_want" -gt "$CUR" ]; then
+                    [ "$_want" -ge $((F + SPARE)) ] || _want=$((F + SPARE))
+                fi
                 if [ "$_want" != "$CUR" ] && [ -z "$DEG" ]; then
                     if setsoft "$TPID" "$_want" "$HARD"; then
                         if [ "$_want" -lt "$CUR" ]; then _t_tighten=$NOW; else _t_relax=$NOW; fi
