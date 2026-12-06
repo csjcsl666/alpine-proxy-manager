@@ -82,8 +82,10 @@ usage() {
   snell export surge | url             Surge 单行配置与 snell:// 分享链接 (含凭据)
   snell export info [--secret] | show [--secret] | secret   Snell 客户端信息 info 按需查询公网 IP 不需要先设置客户端连接地址 show 使用已设置的客户端连接地址 secret 显示 PSK --secret 在连接信息里直接给出 PSK
   lowmem status | detail | log [N]   网络与进程保护 (低内存环境, 针对 Snell, 默认关闭) 实时检测结果与各项是否生效 取证记录
-  resource status | resource log                  资源管理 (APM 自身功能 首次安装时 60 到 128 MiB 自动开启动态 128 MiB 及以上由你选择 可随时切换或关闭并持久记录)
+  resource status [--kv] | resource log           资源管理 (APM 自身功能 首次安装时 60 到 128 MiB 自动开启动态 128 MiB 及以上由你选择 可随时切换或关闭并持久记录)
   resource mode dynamic|fixed|off [--yes]         动态 (只观察与记录) 静态 (GOMEMLIMIT 实验性) 关闭
+  resource control status|observe|active [--yes]  动态模式的主动连接准入控制 默认观察 需要明确确认才启用
+  resource release | resource gc status|enable|disable   手动解除限制 GC 辅助 (回环调试监听 默认关闭)
   resource choose | resource recover              一次性初始选择 切换被中断后恢复
   resource protect plan | protect enable [--yes] | protect disable   低内存保护 先预览再由管理员确认
   lowmem enable [--assume-own-netns] [--snell-sacrifice]   自动检测内存上限 TCP 缓冲 sshd 与 cgroup 只调整需要调整的项目 --assume-own-netns 声明独占网络命名空间 --snell-sacrifice 高级选项 OOM 时先终止 Snell

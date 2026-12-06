@@ -110,3 +110,157 @@ resource_adapter_singbox_fixed_state() {
         printf 'sing-box 内存封顶：GOMEMLIMIT=%s 已写入 (sing-box 下次启动生效)\n' "$_v"
     fi
 }
+
+# ---- 动态模式的主动控制适配 (V110-001) ----
+# 控制器 lib/rlctl-daemon.sh 以 sing-box 用户运行的 OpenRC 服务 apm-rlctl 只改目标进程的 RLIMIT_NOFILE soft 不改 hard 不改 Core 配置 不重启 Core
+# 接口 (公共层按函数名发现)
+#   resource_adapter_singbox_dynamic_enable    安装并启动控制器 缺 prlimit 或无权限时失败并保持 observe
+#   resource_adapter_singbox_dynamic_disable   停止控制器 恢复原始 soft 删除服务与设置 不遗留限制
+#   resource_adapter_singbox_dynamic_release   只恢复原始 soft 不停服务
+#   resource_adapter_singbox_dynamic_running   控制器服务是否在运行
+#   resource_adapter_singbox_dynamic_kv        输出控制器状态文件 (key=value) 没有则返回非零
+RSB_RL_SVC=apm-rlctl
+RSB_RL_INIT=/etc/init.d/apm-rlctl
+RSB_RL_CONFD=/etc/conf.d/apm-rlctl
+RSB_RL_RUN=/run/apm-rlctl
+RSB_RL_DAEMON=/usr/local/lib/alpine-proxy-manager/current/lib/rlctl-daemon.sh
+
+_rsb_rl_ours() { [ -f "$(env_path "$RSB_RL_INIT")" ] && grep -q '^# apm-managed: apm-rlctl' "$(env_path "$RSB_RL_INIT")" 2>/dev/null; }
+
+resource_adapter_singbox_dynamic_prereq() {
+    command -v prlimit >/dev/null 2>&1 && return 0
+    apm_err "缺少 prlimit (Alpine 包 util-linux-misc) 主动控制没有启用 保持观察模式 APM 不会静默安装依赖 需要时请管理员执行 apk add util-linux-misc"
+    return 1
+}
+
+_rsb_rl_write_init() {
+    local _t
+    _t=$(env_path "$RSB_RL_INIT")
+    mkdir -p -- "$(dirname "$_t")" || return 1
+    cat > "$_t" <<EOS
+#!/sbin/openrc-run
+# apm-managed: apm-rlctl
+# 由 Alpine Proxy Manager 生成, 请使用 proxy-manager resource 管理, 手工修改可能被覆盖
+# 动态资源管理控制器: 只调整 sing-box 进程的 RLIMIT_NOFILE soft (连接准入) 以 sing-box 用户运行 不改 hard 不重启 Core
+
+name="apm-rlctl"
+description="Dynamic resource admission controller (managed by Alpine Proxy Manager)"
+command="/bin/sh"
+command_args="$RSB_RL_DAEMON run"
+command_user="sing-box:sing-box"
+supervisor="supervise-daemon"
+respawn_delay=3
+respawn_max=0
+pidfile="/run/\${RC_SVCNAME}.pid"
+
+depend() {
+    after sing-box apm-lowmem
+}
+
+start_pre() {
+    checkpath -d -m 0755 -o sing-box:sing-box $RSB_RL_RUN
+    checkpath -f -m 0640 -o sing-box:sing-box /var/log/apm-rlctl.log
+    return 0
+}
+
+# 无论控制器怎样停止 都把 sing-box 的 soft 恢复到原始值 (控制器被 SIGKILL 时由这里兜底)
+stop_post() {
+    /bin/sh $RSB_RL_DAEMON release >/dev/null 2>&1 || :
+    return 0
+}
+EOS
+    chmod 755 -- "$_t"
+}
+
+_rsb_rl_write_confd() { # GC DBGPORT
+    local _f _c
+    _f=$(env_path "$RSB_RL_CONFD")
+    mkdir -p -- "$(dirname "$_f")" || return 1
+    _c=$(txn_new_candidate "$_f") || return 1
+    {
+        printf '# apm-managed: apm-rlctl (由 Alpine Proxy Manager 生成)\n'
+        printf 'export APM_RL_GC=%s\n' "${1:-off}"
+        [ -z "${2:-}" ] || printf 'export APM_RL_DBGPORT=%s\n' "$2"
+        # 管理员的高级参数覆盖放在 resource-tuning.conf 里 (只认 APM_RL_ 开头的键)
+        if [ -r "$(state_etc)/resource-tuning.conf" ]; then
+            grep -E '^APM_RL_[A-Z0-9_]+=[0-9.]+$' "$(state_etc)/resource-tuning.conf" 2>/dev/null | sed 's/^/export /'
+        fi
+    } > "$_c" || { rm -f -- "$_c"; return 1; }
+    chmod 644 "$_c"
+    mv -f -- "$_c" "$_f"
+}
+
+resource_adapter_singbox_dynamic_running() { _rsb_rl_ours && core_svc_alive "$RSB_RL_SVC"; }
+
+resource_adapter_singbox_dynamic_kv() {
+    local _f _c
+    _f=$(env_path "$RSB_RL_RUN/state")
+    [ -r "$_f" ] || return 1
+    _c=$(cat "$_f" 2>/dev/null)
+    case $_c in *end=1) printf '%s\n' "$_c"; return 0 ;; esac
+    sleep 1
+    _c=$(cat "$_f" 2>/dev/null)
+    case $_c in *end=1) printf '%s\n' "$_c"; return 0 ;; esac
+    return 1
+}
+
+resource_adapter_singbox_dynamic_release() {
+    [ -f "$(env_path "$RSB_RL_DAEMON")" ] || return 0
+    _snell_run /bin/sh "$(env_path "$RSB_RL_DAEMON")" release
+}
+
+# 启用 参数 GC (auto|off) DBGPORT 返回非零时没有留下任何服务与设置
+resource_adapter_singbox_dynamic_enable() {
+    local _i _ctl
+    resource_adapter_singbox_dynamic_prereq || return 1
+    if [ -f "$(env_path "$RSB_RL_INIT")" ] && ! _rsb_rl_ours; then
+        apm_err "$RSB_RL_INIT 已存在且不是 APM 生成的 拒绝覆盖"
+        return 1
+    fi
+    _rsb_rl_write_init || return 1
+    _rsb_rl_write_confd "${1:-off}" "${2:-}" || return 1
+    _snell_run rc-update add "$RSB_RL_SVC" default >/dev/null 2>&1 || :
+    _snell_run rc-service "$RSB_RL_SVC" restart >/dev/null 2>&1 || {
+        apm_err "控制器服务没有能启动 主动控制没有启用"
+        resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
+        return 1
+    }
+    # 启动自检 sing-box 在运行时控制器会立刻探测权限 失败就拒绝启用 不留下半启用的状态
+    _i=0
+    while [ "$_i" -lt 8 ]; do
+        _ctl=$(resource_adapter_singbox_dynamic_kv 2>/dev/null | sed -n 's/^control=//p')
+        case $_ctl in
+            degraded:no-prlimit*|degraded:no-permission*|degraded:verify*)
+                apm_err "控制器无法修改 sing-box 的文件描述符限制 ($_ctl) 主动控制没有启用 保持观察模式 APM 不会扩大权限"
+                resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
+                return 1 ;;
+            effective) break ;;
+        esac
+        sleep 1
+        _i=$((_i + 1))
+    done
+    return 0
+}
+
+resource_adapter_singbox_dynamic_disable() {
+    local _rc
+    _rc=0
+    if _rsb_rl_ours; then
+        _snell_run rc-service "$RSB_RL_SVC" stop >/dev/null 2>&1 || :
+        _snell_run rc-update del "$RSB_RL_SVC" default >/dev/null 2>&1 || :
+    fi
+    # 停止后再显式恢复一次 并核对 (控制器可能已被杀 stop_post 也可能没有权限)
+    resource_adapter_singbox_dynamic_release >/dev/null 2>&1 || _rc=1
+    if [ "$_rc" -ne 0 ]; then
+        # 没有能恢复原始 soft 保留服务与记录 用户可以重试 resource release
+        apm_err "没有能恢复 sing-box 的原始文件描述符限制 控制器的设置与记录已保留 请执行 proxy-manager resource release 重试"
+        return 1
+    fi
+    if _rsb_rl_ours; then rm -f -- "$(env_path "$RSB_RL_INIT")"; fi
+    rm -f -- "$(env_path "$RSB_RL_CONFD")"
+    rm -rf -- "$(env_path "$RSB_RL_RUN")"
+    return 0
+}
+
+# 配置里的 GC 辅助调试监听变化后重新生成并写入配置 不重启 不重新加载 sing-box
+resource_adapter_singbox_config_refresh() { sb_write_config_norestart; }

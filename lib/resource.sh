@@ -60,7 +60,7 @@ resource_tier_policy() { # TIER
 resource_tier_protects() { case $1 in 64|128) return 0 ;; *) return 1 ;; esac; }
 
 # ---- 持久化的配置 (resource.conf) ----
-# schema=2 mode=dynamic|fixed|off|unset  decided_by=auto|user|none  protection=on|off|unset  init_done=yes 首次选择已完成 (之后 APM 更新不再询问)  init_prompted=yes 已经提示过一次
+# schema=3 (2 的超集 旧版读取忽略未知键) mode=dynamic|fixed|off|unset  control_engine=observe|active 动态模式的主动准入控制是否由用户确认启用 (缺少一律 observe)  control_confirmed=用户确认主动控制的日期  gc=auto|off 是否使用回环调试监听做 GC 辅助 (默认 off)  dbg_port=调试监听端口  decided_by=auto|user|none  protection=on|off|unset  init_done=yes 首次选择已完成 (之后 APM 更新不再询问)  init_prompted=yes 已经提示过一次
 # first_detect=done 首次检测只执行一次  switching=旧>新 模式切换进行中  gomemlimit=写入的值  confd_created=yes 配置文件是 APM 创建的
 # 阈值按有效内存上限的字节数比较 (不使用商家标称规格 也不做浮点换算): 60 MiB 到 128 MiB (不含) 自动开启动态 128 MiB 及以上不自动 小于 60 MiB 暂不支持
 # 标称 64 MB 的服务器常报告 60 到 62 MiB 标称 128 MB 的常报告约 122 MiB 所以下界取 60 上界取 128
@@ -83,7 +83,7 @@ _res_set() {
             awk -v keys="$_keys updated_at schema" 'BEGIN { n = split(keys, a, " "); for (i = 1; i <= n; i++) k[a[i]] = 1 }
                 { split($0, p, "="); if (!(p[1] in k)) print }' "$_f"
         fi
-        printf 'schema=2\n'
+        printf 'schema=3\n'
         for _kv in "$@"; do printf '%s\n' "$_kv"; done
         printf 'updated_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } > "$_c" || { rm -f -- "$_c"; return 1; }
@@ -100,6 +100,25 @@ resource_mode() {
     [ -f "$_c" ] || { printf 'unset'; return 0; }
     _v=$(kv_get "$_c" mode)
     case $_v in dynamic|fixed|off) printf '%s' "$_v" ;; *) printf 'unset' ;; esac
+}
+
+# 主动控制引擎: observe (只观察 不限制连接) 或 active (控制器调整 RLIMIT_NOFILE soft 做连接准入)
+# 任何自动流程 (首次安装自动选择 升级迁移 重启 控制器恢复) 都只会得到 observe 只有用户的明确确认才写入 active
+resource_control_engine() {
+    case $(_res_get control_engine) in active) printf 'active' ;; *) printf 'observe' ;; esac
+}
+
+resource_gc_mode() {
+    case $(_res_get gc) in auto) printf 'auto' ;; *) printf 'off' ;; esac
+}
+
+# 配置生成使用的回环调试监听地址 只有用户启用了 GC 辅助才有输出
+resource_debug_listen() {
+    local _p
+    [ "$(resource_gc_mode)" = auto ] || return 1
+    _p=$(_res_get dbg_port)
+    case $_p in ''|*[!0-9]*) return 1 ;; esac
+    printf '127.0.0.1:%s' "$_p"
 }
 
 resource_mode_label() {
@@ -234,6 +253,19 @@ _res_each_adapter() { # 函数后缀 参数...
     return 0
 }
 
+# 第一个提供该函数的适配层的返回值与输出 (没有适配层提供时返回 1)
+_res_first_adapter() { # 函数后缀 参数...
+    local _k _suf
+    _suf=$1
+    shift
+    for _k in $RES_ADAPTERS; do
+        command -v "resource_adapter_${_k}_${_suf}" >/dev/null 2>&1 || continue
+        "resource_adapter_${_k}_${_suf}" "$@"
+        return $?
+    done
+    return 1
+}
+
 # ---- 状态 ----
 
 _res_log_file() { printf '%s/resource.log' "$(state_var)"; }
@@ -315,6 +347,7 @@ resource_status() {
             _res_each_adapter fixed_state | sed 's/^/  /' ;;
         *) printf '  后台守护：无\n' ;;
     esac
+    [ "$_mode" != dynamic ] || printf '  主动控制：%s\n' "$(_res_control_text)"
     case $(resource_protection) in
         on) printf '  保护状态：已开启 (TCP 缓冲与 sshd 分数 独立于 TUI 生效 修改过的参数可随时恢复)\n' ;;
         off) printf '  保护状态：用户已关闭 不再推荐\n' ;;
@@ -385,6 +418,7 @@ _res_fixed_plan() {
 _res_teardown() { # dynamic|fixed
     case $1 in
         dynamic)
+            _res_each_adapter dynamic_disable || return 1
             if lm_enabled; then
                 printf '停止观察守护并恢复它修改过的设置\n'
                 lowmem_disable || return 1
@@ -407,6 +441,12 @@ _res_setup() { # dynamic|fixed
             if ! lm_enabled; then
                 apm_err "没有能启动观察守护 (需要 cgroup v2 的 memory.events) 动态资源管理没有开启"
                 return 1
+            fi
+            # 主动控制只在用户确认过的 active 引擎下安装 任何其他情况都保证没有控制器
+            if [ "${2:-observe}" = active ]; then
+                _res_each_adapter dynamic_enable "$(resource_gc_mode)" "$(_res_get dbg_port)" || return 1
+            else
+                _res_each_adapter dynamic_disable || return 1
             fi ;;
         fixed)
             for _k in $RES_PRESENT; do
@@ -462,7 +502,7 @@ resource_apply_mode() {
     if [ "$_new" = "$_cur" ]; then
         # 选择当前模式 只确认选择 (APM 更新后的三选一) 不做任何切换
         if [ "$_new" = dynamic ] && ! lm_enabled; then
-            _res_setup dynamic || return 1
+            _res_setup dynamic "$(resource_control_engine)" || return 1
         fi
         _res_set "mode=$_new" "decided_by=$_by" init_done=yes first_detect=done switching= || return 1
         _res_log keep-mode "mode=$_new"
@@ -480,7 +520,7 @@ resource_apply_mode() {
         fi
     fi
     if [ "$_new" != off ]; then
-        if ! _res_setup "$_new"; then
+        if ! _res_setup "$_new" observe; then
             _res_set mode=unset decided_by=none init_done= first_detect=done protection=unset switching= || :
             _res_log switch-failed "to=$_new"
             if [ "$_cur" = dynamic ] || [ "$_cur" = fixed ]; then
@@ -491,11 +531,12 @@ resource_apply_mode() {
             return 1
         fi
     fi
-    _res_set "mode=$_new" "decided_by=$_by" init_done=yes first_detect=done protection=unset switching= || return 1
+    # 任何新选择或切换后的 dynamic 都是 observe 主动控制必须由用户随后明确确认 其他模式没有控制引擎
+    _res_set "mode=$_new" "decided_by=$_by" init_done=yes first_detect=done protection=unset switching= control_engine="$(if [ "$_new" = dynamic ]; then printf observe; fi)" control_confirmed= || return 1
     _res_log switch-end "from=$_cur to=$_new after: $(_res_tcp_now)"
     case $_new in
         off) printf '资源管理已关闭 不再运行后台守护 不再施加任何资源限制 APM 修改过的设置已恢复 Core 配置与运行状态没有改动 选择已记录 重启 重装 Core 都不会自动重新开启\n' ;;
-        dynamic) printf '已选择：动态资源管理 (后台观察守护 只观察与记录 不改系统参数 不杀连接 不重启 Core 没有证据证明它能防止 OOM)\n' ;;
+        dynamic) printf '已选择：动态资源管理 当前是观察模式 (后台观察守护 只观察与记录 不改系统参数 不限制连接 不杀连接 不重启 Core) 主动连接准入控制需要你另行明确确认 proxy-manager resource control active\n' ;;
         fixed) printf '已选择：静态资源管理 (固定比例 实验性参数 不是最佳值或安全上限) 内存封顶在 sing-box 下次启动时生效 不会自动重启 sing-box\n' ;;
     esac
     return 0
@@ -506,8 +547,9 @@ resource_recover() {
     _snell_need_root || return 4
     printf '清理资源管理的所有专属改动 (只恢复仍等于 APM 写入的内容)\n'
     _res_each_adapter fixed_remove || { apm_err "静态模式的改动没有完全清理"; return 1; }
+    _res_each_adapter dynamic_disable || { apm_err "主动控制没有完全清理 请执行 proxy-manager resource release 后重试"; return 1; }
     if lm_enabled; then lowmem_disable || { apm_err "观察守护与保护没有完全恢复"; return 1; }; fi
-    _res_set mode=unset decided_by=none protection=unset switching= || return 1
+    _res_set mode=unset decided_by=none protection=unset switching= control_engine= control_confirmed= || return 1
     _res_log recover "to unset"
     printf '已恢复 当前没有运行任何资源管理模式 请重新选择\n'
 }
@@ -653,12 +695,187 @@ resource_choose() {
     resource_apply_mode "$_m" --yes
 }
 
+# ---- 主动控制 (V110-001) 与稳定的状态契约 ----
+
+# 当前 /proc/uptime 厘秒 (控制器心跳用同一时钟)
+_res_uptime_cs() {
+    local _a
+    read -r _a _ < "$(env_path /proc/uptime)" 2>/dev/null || return 1
+    printf '%s' "${_a%.*}${_a#*.}"
+}
+
+# 稳定契约 key=value 每行一个 键只增不改 未知键调用方忽略 (TUI 与后续需求只读这里 不解析日志)
+# control 取值 off observe effective degraded:<原因> stale   state 取值 none init limited pressure recovering settling unknown
+resource_status_kv() {
+    local _mode _eng _ctl _st _kv _line _k _v _hb _now _gc _soft _orig _fds _cap _used _lim _ev _tier
+    env_probe_memory
+    resource_scan_cores
+    _mode=$(resource_mode)
+    _eng=$(resource_control_engine)
+    _tier=$(resource_tier "${ENV_MEM_LIMIT:-0}")
+    _ctl=off
+    _st=none
+    _gc=off
+    _soft=; _orig=; _fds=; _cap=; _used=; _lim=; _hb=; _ev=
+    if [ "$_mode" = dynamic ]; then
+        _ctl=observe
+        if [ "$_eng" = active ]; then
+            _ctl='degraded:service-stopped'
+            if _res_first_adapter dynamic_running; then
+                _ctl='degraded:no-state'
+                _kv=$(_res_first_adapter dynamic_kv 2>/dev/null) || _kv=
+                if [ -n "$_kv" ]; then
+                    for _line in $_kv; do
+                        _k=${_line%%=*}
+                        _v=${_line#*=}
+                        case $_k in
+                            control) _ctl=$_v ;; state) _st=$_v ;; gc) _gc=$_v ;; soft) _soft=$_v ;; orig_soft) _orig=$_v ;;
+                            fds) _fds=$_v ;; cap_fd) _cap=$_v ;; used_kib) _used=$_v ;; limit_kib) _lim=$_v ;; last_event) _ev=$_v ;;
+                            ts_up) _hb=$_v ;;
+                        esac
+                    done
+                    if _now=$(_res_uptime_cs) && [ -n "$_hb" ]; then
+                        _hb=$(((_now - _hb) / 100))
+                        if [ "$_hb" -gt "${RES_STALE_S:-60}" ] 2>/dev/null; then _ctl=stale; fi
+                    fi
+                fi
+            fi
+        fi
+    fi
+    printf 'schema=1\nmode=%s\ncontrol_engine=%s\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\nheartbeat_age_s=%s\nlast_event=%s\ntier=%s\n' \
+        "$_mode" "$([ "$_mode" = dynamic ] && printf '%s' "$_eng")" "$_ctl" "$_st" "$_gc" "$_soft" "$_orig" "$_fds" "$_cap" "$_used" "$_lim" "$_hb" "$_ev" "$_tier"
+}
+
+_res_control_text() { # 人类可读的主动控制行
+    local _ctl _st _soft _cap
+    _ctl=$(resource_status_kv | sed -n 's/^control=//p')
+    _st=$(resource_status_kv | sed -n 's/^state=//p')
+    case $_ctl in
+        off) printf '无' ;;
+        observe) printf '观察模式 (只观察与记录 不限制连接) 需要主动准入控制请执行 proxy-manager resource control active' ;;
+        effective) printf '已生效 (状态 %s) 通过调整 sing-box 的文件描述符软限制限制新连接 已建立的连接不受影响' "$_st" ;;
+        stale) printf '! 控制器没有更新状态 限制可能仍在 请检查服务 或执行 proxy-manager resource release 解除限制' ;;
+        degraded:*) printf '! 降级 (%s) 主动控制没有真正生效 不提供保护 查看 proxy-manager resource control status' "${_ctl#degraded:}" ;;
+        *) printf '%s' "$_ctl" ;;
+    esac
+}
+
+resource_release() {
+    _snell_need_root || return 4
+    _res_each_adapter dynamic_release || { apm_err "没有能恢复 sing-box 的原始文件描述符限制"; return 1; }
+    _res_log release "manual"
+    printf '已把 sing-box 的文件描述符软限制恢复为原始值 (控制器如仍在运行 会按当前压力重新收紧 要彻底关闭请执行 proxy-manager resource control observe)\n'
+}
+
+resource_control() {
+    local _sub _yes _a _gc _port
+    _sub=${1:-status}
+    [ $# -eq 0 ] || shift
+    case $_sub in
+        status)
+            printf '主动控制：%s\n' "$(_res_control_text)"
+            resource_status_kv | sed 's/^/  /' ;;
+        observe)
+            _snell_need_root || return 4
+            [ "$(resource_mode)" = dynamic ] || { apm_err "当前不是动态资源管理模式"; return 1; }
+            _res_each_adapter dynamic_disable || return 1
+            _res_set control_engine=observe control_confirmed= || return 1
+            _res_log control "to observe"
+            printf '已切换为观察模式 控制器已停止并恢复 sing-box 的原始文件描述符限制\n' ;;
+        active)
+            _yes=no
+            while [ $# -gt 0 ]; do
+                case $1 in --yes) _yes=yes ;; *) apm_err "未知参数: $1"; return 2 ;; esac
+                shift
+            done
+            _snell_need_root || return 4
+            [ "$(resource_mode)" = dynamic ] || { apm_err "请先选择动态资源管理模式 (proxy-manager resource mode dynamic)"; return 1; }
+            _res_need_core || return 1
+            if [ "$(resource_control_engine)" = active ] && _res_each_adapter dynamic_running >/dev/null 2>&1; then
+                printf '主动控制已启用\n'
+                return 0
+            fi
+            printf '主动连接准入控制说明：\n'
+            printf '  控制器会按内存预算调整 sing-box 的文件描述符软限制 达到预算上限后新连接会排队直至超时 这是为了避免内存耗尽被杀\n'
+            printf '  已建立的连接不受影响 不会杀连接 不会重启 sing-box 不会修改 hard 限制 随时可用 proxy-manager resource control observe 关闭并恢复\n'
+            printf '  需要 prlimit (Alpine 包 util-linux-misc) APM 不会静默安装 没有权限或缺少依赖时保持观察模式\n'
+            if [ "$_yes" != yes ]; then
+                if [ ! -t 0 ] || [ ! -t 1 ]; then
+                    apm_err "需要明确确认 非交互环境请加 --yes (没有修改任何设置)"
+                    return 1
+                fi
+                printf '输入 1 确认启用主动控制 其他任何输入取消：'
+                _a=
+                IFS= read -r _a || _a=
+                [ "$_a" = 1 ] || { printf '已取消 保持观察模式\n'; return 1; }
+            fi
+            _gc=$(resource_gc_mode)
+            _port=$(_res_get dbg_port)
+            _res_each_adapter dynamic_enable "$_gc" "$_port" || { printf '保持观察模式\n'; return 1; }
+            _res_set control_engine=active "control_confirmed=$(date +%F 2>/dev/null)" || { apm_err "无法写入 $(_res_conf)"; _res_each_adapter dynamic_disable; return 1; }
+            _res_log control "to active confirmed=yes"
+            printf '主动控制已启用 (已持久化 每次启动由控制器重新核对权限与依赖 条件不满足时状态显示降级)\n' ;;
+        *) apm_err "用法: resource control [status | observe | active [--yes]]"; return 2 ;;
+    esac
+}
+
+# 是否监听端口已被占用 (读 /proc/net/tcp 与 tcp6 的本地端口 十六进制)
+_res_port_used() { # 端口
+    local _h
+    _h=$(printf '%04X' "$1")
+    awk -v h="$_h" '$2 ~ (":" h "$") && $4 == "0A" { f = 1 } END { exit f ? 0 : 1 }' "$(env_path /proc/net/tcp)" "$(env_path /proc/net/tcp6)" 2>/dev/null
+}
+
+# GC 辅助 需要 sing-box 配置里的回环调试监听 默认关闭 启用只写配置 不自动重启 sing-box
+resource_gc() {
+    local _sub _p _try _c
+    _sub=${1:-status}
+    [ $# -eq 0 ] || shift
+    case $_sub in
+        status)
+            printf 'GC 辅助：%s\n' "$(resource_gc_mode)"
+            _p=$(resource_debug_listen) && printf '  调试监听：%s (只绑定回环 无认证 包含 pprof 与 /debug/gc)\n' "$_p" ;;
+        enable)
+            _snell_need_root || return 4
+            [ "$(resource_mode)" = dynamic ] || { apm_err "GC 辅助属于动态资源管理 请先选择动态模式"; return 1; }
+            _res_need_core || return 1
+            _p=$(_res_get dbg_port)
+            case $_p in ''|*[!0-9]*) _p= ;; esac
+            _try=0
+            while [ -z "$_p" ] && [ "$_try" -lt 50 ]; do
+                _c=$((20000 + $(date +%s 2>/dev/null) % 30000 + _try))
+                _res_port_used "$_c" || _p=$_c
+                _try=$((_try + 1))
+            done
+            [ -n "$_p" ] || { apm_err "没有找到可用的回环端口"; return 1; }
+            printf 'GC 辅助会在 sing-box 配置里启用调试监听 127.0.0.1:%s (只绑定回环 没有认证 包含 pprof 性能剖析与 GC 触发 本机任何用户都可访问) 需要重新加载或重启 sing-box 后才生效 APM 不会自动重启正在工作的代理服务\n' "$_p"
+            _res_set gc=auto "dbg_port=$_p" || return 1
+            _res_each_adapter config_refresh || { _res_set gc=off dbg_port= ; apm_err "配置没有写入 GC 辅助没有启用"; return 1; }
+            if [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_enable auto "$_p" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
+            _res_log gc "enable port=$_p"
+            printf '已写入配置 请在合适的时候执行 proxy-manager sing-box restart 使调试监听生效 在此之前 GC 辅助显示不可用\n' ;;
+        disable)
+            _snell_need_root || return 4
+            _res_set gc=off dbg_port= || return 1
+            _res_each_adapter config_refresh || apm_warn "配置没有更新 请检查"
+            if [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_enable off "" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
+            _res_log gc "disable"
+            printf 'GC 辅助已关闭 调试监听会在 sing-box 下次重新加载或重启后移除 APM 不会自动重启\n' ;;
+        *) apm_err "用法: resource gc [status | enable | disable]"; return 2 ;;
+    esac
+}
+
 resource_cli() {
     local _sub
     _sub=${1:-status}
     [ $# -eq 0 ] || shift
     case $_sub in
-        status) resource_auto_detect passive >/dev/null 2>&1; resource_status ;;
+        status)
+            if [ "${1:-}" = --kv ]; then resource_status_kv; return $?; fi
+            resource_auto_detect passive >/dev/null 2>&1; resource_status ;;
+        control) resource_control "$@" ;;
+        release) resource_release ;;
+        gc) resource_gc "$@" ;;
         mode) resource_apply_mode "$@" ;;
         choose)
             if [ "${1:-}" = --if-pending ]; then
@@ -679,6 +896,6 @@ resource_cli() {
             esac
             ;;
         log) [ -f "$(_res_log_file)" ] && cat "$(_res_log_file)" || printf '没有记录\n' ;;
-        *) apm_err "用法: resource [status | mode dynamic|fixed|off [--yes] | choose | recover | protect ... | log]"; return 2 ;;
+        *) apm_err "用法: resource [status [--kv] | mode dynamic|fixed|off [--yes] | control [status|observe|active [--yes]] | release | gc [status|enable|disable] | choose | recover | protect ... | log]"; return 2 ;;
     esac
 }

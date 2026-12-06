@@ -860,6 +860,28 @@ _sb_refuse_unknown_types() { # INSTANCES_DIR
     return 1
 }
 
+# experimental 段 clash_api (SOCKS5 健康监控) 与 debug (资源管理 GC 辅助 只绑定回环 用户启用后才有) 合并到同一个对象
+# 两者都没有时输出为空 配置与没有这些功能时逐字节相同
+_sb_experimental() { # SOCKS_OUTBOUNDS_TEXT
+    local _c _d _tail
+    _c=$(_sbh_experimental "$1")
+    _d=
+    if command -v resource_debug_listen >/dev/null 2>&1; then _d=$(resource_debug_listen 2>/dev/null) || _d=; fi
+    if [ -z "$_d" ]; then printf '%s' "$_c"; return 0; fi
+    if [ -z "$_c" ]; then
+        printf ',\n  "experimental": {\n    "debug": {\n      "listen": "%s"\n    }\n  }' "$_d"
+        return 0
+    fi
+    _tail=$(printf '\n  }')
+    printf '%s,\n    "debug": {\n      "listen": "%s"\n    }%s' "${_c%"$_tail"}" "$_d" "$_tail"
+}
+
+# 由当前实例重新生成配置并写入 官方 check 通过才替换 不重启也不重新加载 sing-box (下次启动时生效)
+sb_write_config_norestart() {
+    [ -f "$(env_path "$SB_CONF")" ] || return 0
+    _sb_commit_instances "$(state_instances_dir)" stopped
+}
+
 # 由实例目录生成完整的 sing-box 配置到标准输出, 只包含启用的实例, 按实例 ID 排序, 输出稳定
 # 没有任何实例开启目标访问限制且没有任何实例绑定 SOCKS 出口时不输出 route 与额外出站, 配置与没有这些功能时逐字节相同
 # 任何实例的限制或出口绑定无效都整体失败, 绝不退回不限制或 direct
@@ -868,7 +890,7 @@ sb_generate_config() { # INSTANCES_DIR
     _sb_refuse_unknown_types "$1" || return 1
     _rules=$(_sb_route_rules "$1") || return 1
     _obs=$(_sb_socks_outbounds "$1") || return 1
-    _exp=$(_sbh_experimental "$_obs")
+    _exp=$(_sb_experimental "$_obs")
     printf '{\n  "log": {\n    "level": "warn",\n    "timestamp": true\n  }%s,\n  "inbounds": [' "$_exp"
     _first=1
     for _f in $(state_list_confs "$1"); do
