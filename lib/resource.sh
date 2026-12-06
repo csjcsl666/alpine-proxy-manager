@@ -742,6 +742,10 @@ resource_status_kv() {
             fi
         fi
     fi
+    # 配置说没有主动控制 (被损坏 丢失 恢复) 但控制器服务仍在运行 状态不一致 如实显示 不假装一切正常
+    if [ "$_ctl" = off ] || [ "$_ctl" = observe ]; then
+        if _res_first_adapter dynamic_running >/dev/null 2>&1; then _ctl='degraded:unexpected-controller'; fi
+    fi
     printf 'schema=1\nmode=%s\ncontrol_engine=%s\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\nheartbeat_age_s=%s\nlast_event=%s\ntier=%s\n' \
         "$_mode" "$([ "$_mode" = dynamic ] && printf '%s' "$_eng")" "$_ctl" "$_st" "$_gc" "$_soft" "$_orig" "$_fds" "$_cap" "$_used" "$_lim" "$_hb" "$_ev" "$_tier"
 }

@@ -213,6 +213,11 @@ upt 5000
 : > "$RLDIR/running"
 printf 'schema=1\ncontrol=effective\nstate=limited\nts_up=1\nend=1\n' > "$RLDIR/state"
 assert_eq "心跳陈旧: stale" stale "$(kvs control)"
+# 配置被改成没有主动控制 但控制器服务仍在运行 状态不一致必须如实显示
+_res_set control_engine=observe
+: > "$RLDIR/running"
+assert_eq "配置是观察而控制器仍在运行: 显示不一致" "degraded:unexpected-controller" "$(kvs control)"
+_res_set control_engine=active
 # 控制器缺状态文件
 rm -f "$RLDIR/state"
 assert_eq "缺状态文件: degraded:no-state" "degraded:no-state" "$(kvs control)"

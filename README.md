@@ -244,13 +244,18 @@ apm lowmem disable                       # 恢复原值 删除服务与设置文
 APM 自身的系统级功能 主菜单一级入口 `资源管理` 不属于任何 Core 命令 任何 Core 安装成功后都做一次首次检测 没有适配层的 Core (目前是 Snell) 页面明确显示暂不支持
 
 ```sh
-apm resource status                     # 当前模式 有效内存与档位 守护是否运行 最近事件
+apm resource status [--kv]              # 当前模式 有效内存与档位 守护是否运行 最近事件 --kv 输出稳定的 key=value 状态 键只增不改含义
 apm resource mode dynamic|fixed|off     # 切换模式 (fixed 即静态) 先安全停止并恢复旧模式 再应用新模式
 apm resource choose                     # 一次性初始选择 (首次安装后)
 apm resource recover                    # 切换被中断时恢复
 apm resource protect plan               # 预览低内存保护的具体变更 不修改
 apm resource protect enable [--yes]     # 管理员确认后修改 TCP 缓冲与 sshd 的 oom_score_adj
 apm resource protect disable
+apm resource control status             # 主动连接准入控制 当前引擎 控制器状态 限制值
+apm resource control active [--yes]     # 明确确认后启用主动控制 先显示说明 不会被任何自动流程替你启用
+apm resource control observe            # 关闭主动控制 停止控制器并恢复 sing-box 原有的文件描述符限制
+apm resource release                    # 手动解除当前的连接限制 (控制器仍在运行时会重新接管 要彻底关闭用 control observe)
+apm resource gc status|enable|disable   # GC 辅助 默认关闭 启用会在 sing-box 配置里写入只绑定 127.0.0.1 的调试监听 需要你自己重新加载或重启 sing-box
 apm resource log
 ```
 
@@ -258,12 +263,20 @@ apm resource log
 
 | 模式 | 实际做什么 | 不做什么 |
 |---|---|---|
-| 动态 | 后台观察守护 只读 /proc 与 /sys 记录内存与 cgroup 的 oom_kill max 事件 状态分 正常 警告 危险 | 不是闭环自适应 不限制连接数 不改系统参数 不杀连接 不重启 Core 不改 nftables |
+| 动态 | 引擎分两种 观察 (默认) 只读 /proc 与 /sys 记录内存与 cgroup 的 oom_kill max 事件 不限制连接 主动 (需要你明确确认) 控制器以 sing-box 用户运行 用 prlimit 调整 sing-box 进程的文件描述符软限制做新连接准入 只收紧与受速率限制的放宽 不改 hard 不杀已建立的连接 不重启 Core | 不改 nftables 不用 sudo 不扩大权限 缺少 prlimit 或权限不足时显示降级 不宣称生效 |
 | 静态 | sing-box 的 GOMEMLIMIT 写入 `/etc/conf.d/sing-box` 的带标记块 64 MiB 档 62.5 percent 128 MiB 档 70 percent 下次启动生效 实验性 | 只约束 Go 堆 不约束内核 socket 内存 不是连接数上限 不保证不 OOM 其他档位不设 |
 | 关闭 | 什么也不做 选择持久保存 更新 卸载 purge 重装 Core 都不覆盖 | |
 
 - 首次安装的策略 有效内存 60 MiB 到 128 MiB (不含) 自动开启动态 128 MiB 及以上不自动开启 提供一次性选择 低于 60 MiB 不自动启用 可手动开启 需要确认风险 全部按字节比较 标称 128 MB 实际约 122 MiB 仍自动开启动态 按实际有效内存判断 不使用商家标称规格
-- 本项目不给出任何连接数建议 容量数据来自受限 cgroup 模拟 不是真实 VPS 验证 动态闭环 (nftables 准入控制) 不在 1.0.0 只是后续可能的可选特权功能
+- 本项目不给出任何连接数建议 容量数据来自受限 cgroup 模拟 不是真实 VPS 验证 主动连接准入控制 (文件描述符软限制) 在 1.1.0 开发分支 默认不启用 任何自动选择 升级 迁移 重启都只会进入观察 必须由你明确确认才启用 需要 util-linux-misc 提供的 prlimit APM 不会静默安装 nftables 准入控制不在本功能范围
+
+### 主动连接准入控制 (1.1.0 开发中 未发布)
+
+- 默认观察 首次安装自动选择动态 升级后恢复动态 手动选择动态 全部从观察开始 启用主动控制必须执行 `apm resource control active` 并确认 或在 TUI 资源管理页选择对应入口
+- 主动控制已持久化的状态在每次启动时重新核对 prlimit 权限 Core 与控制器 条件不满足时状态显示降级 不会把配置里记录的主动当成已经生效
+- 控制器被强杀后 supervise 会重新拉起 supervise 本身也被强杀时 `apm resource release` 手动解除 停止服务时 stop_post 会恢复原始软限制
+- GC 辅助默认关闭 启用后调试监听只绑定回环地址 没有认证 包含 pprof 与 GC 触发 本机任何用户都可访问 状态显示 pending 表示已配置尚未成功调用 available 表示已成功调用过 unavailable 表示连续失败
+- 容量数据来自受限 cgroup 沙盒模拟 128 MiB 档最低服务量目标 800 条是暂定目标 当前沙盒测得约 700 到 760 条 见技术文档 实机 hk-yd 只验证了低负载 生命周期 权限与恢复
 
 ## ECN 管理
 

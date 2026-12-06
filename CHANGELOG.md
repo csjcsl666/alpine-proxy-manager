@@ -1,5 +1,15 @@
 # 更新记录
 
+## v1.1.0-dev (未发布 V110-001 开发中)
+
+- 动态资源管理新增主动连接准入控制 引擎分观察与主动 任何自动流程只得到观察 主动必须由用户明确确认
+- 控制器 lib/rlctl-daemon.sh 以 sing-box 用户运行 用 prlimit 调整 RLIMIT_NOFILE soft 只收紧加受速率限制的放宽 压力判定为高水位且仍在增长或极高水位 空载基线只在连接退光时测量
+- 新增 resource status --kv 稳定契约 resource control resource release resource gc 与 TUI 资源页最小入口
+- GC 辅助默认关闭 启用只写只绑定回环的调试监听 不自动重启
+- resource.conf 升级为 schema 3 旧版本读取忽略新键 缺少 control_engine 一律视为观察
+- 已知 128 MiB 档沙盒实测服务量约 700 到 760 条 低于暂定目标 800 条 详见技术文档
+- 未发布 未打 tag
+
 ## v1.0.0 (2026-12-02)
 
 1.0.0 首个 1.x 正式版 以下是相对 v0.9.7 的全部变化 所有容量与资源数据来自受限 cgroup 模拟 不是真实 VPS 不得当作支持的连接数 真实验收环境是实际有效内存约 183 MiB 的 Alpine 3.23 LXC 容器 不是 64 MiB 或 128 MiB 整机 公网客户端验收与 Surge 6 人工验证没有完成 记录为已知限制 发布后继续验证
