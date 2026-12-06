@@ -448,13 +448,14 @@ cmd_run() {
                 [ $((NOW - _t_grow)) -ge "$W_EVENT" ] || _growing=yes
                 # 压力 = 高水位且仍在增长 或 极高水位 或 刚发生 max 事件 (Go 堆退光连接后的残留不算压力 它会被后续连接复用)
                 _prs_now=no
-                if [ $((UK * 100)) -ge $((LK * P_CRIT)) ] || [ $((NOW - _t_event)) -lt "$W_EVENT" ]; then _prs_now=yes
+                # 极高水位只在存在超出空闲的连接时才算压力 连接退光后的 Go 堆残留可被后续连接复用 不能让软限制永远冻结在低位
+        if { [ $((UK * 100)) -ge $((LK * P_CRIT)) ] && [ "$F" -gt $((_F0 + 2 * SPARE)) ]; } || [ $((NOW - _t_event)) -lt "$W_EVENT" ]; then _prs_now=yes
                 elif [ $((UK * 100)) -ge $((LK * P_HIGH)) ] && [ "$_growing" = yes ]; then _prs_now=yes; fi
                 if [ "$_prs_now" = yes ]; then
                     if [ "$_prs" = no ]; then log "压力保护 used=${UK}KiB limit=${LK}KiB max_events=$MAXEV soft=$CUR"; LAST_EVENT=pressure; fi
                     _prs=yes
                     _t_calm=$NOW
-                elif [ "$_prs" = yes ] && [ $((NOW - _t_calm)) -ge "$W_CALM" ]; then
+                elif [ "$_prs" = yes ] && { [ $((NOW - _t_calm)) -ge "$W_CALM" ] || [ "$F" -le $((_F0 + 2 * SPARE)) ]; }; then
                     _prs=no
                     log "压力解除"
                     LAST_EVENT=pressure-clear
