@@ -9,6 +9,7 @@
 - resource.conf 升级为 schema 3 旧版本读取忽略新键 缺少 control_engine 一律视为观察
 - 已知 128 MiB 档沙盒实测服务量约 700 到 760 条 低于暂定目标 800 条 详见技术文档
 - 未发布 未打 tag
+- 技术文档提交 b772ab7 (software-dev-notes alpine-proxy-manager) 含实现与测试报告 沙盒 A1 到 A9 与 hk-yd 实机证据 部分判据未达标 见报告第 3 节与第 7 节
 
 ## v1.0.0 (2026-12-02)
 
