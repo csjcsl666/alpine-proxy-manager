@@ -30,15 +30,17 @@ NCBIN=${APM_RL_NC:-nc}
 GC=${APM_RL_GC:-off}                    # auto 才会调用 /debug/gc
 DBGPORT=${APM_RL_DBGPORT:-}             # 回环调试监听端口 没有则 GC 不可用
 R_MIN_KB=${APM_RL_R_MIN_KB:-6144}       # 安全预留下限
-R_PCT=${APM_RL_R_PCT:-10}               # 安全预留占上限的比例
+R_PCT=${APM_RL_R_PCT:-7}               # 安全预留占上限的比例
 CFD_FLOOR_KB=${APM_RL_CFD_FLOOR_KB:-60} # 每个 FD 的内存成本下限 (实测每连接约 111 KiB 含 2 个 FD)
 SPARE=${APM_RL_SPARE:-16}               # 永远保留给 sing-box 内部使用的备用 FD
 INIT_FDS=${APM_RL_INIT_FDS:-64}         # 新目标起步时允许的新增 FD
-P_HIGH=${APM_RL_P_HIGH:-88}             # 进入压力保护的使用率 (百分比)
-P_LOW=${APM_RL_P_LOW:-80}               # 解除压力保护的使用率
+P_HIGH=${APM_RL_P_HIGH:-90}             # 使用率达到它且内存仍在增长 进入压力保护 (百分比)
+P_CRIT=${APM_RL_P_CRIT:-95}             # 使用率达到它无论是否增长都进入压力保护
+GROW_KB=${APM_RL_GROW_KB:-1024}         # 一个观察窗口内增加超过它算增长
+W_GROW=${APM_RL_W_GROW:-100}            # 增长观察窗口 (厘秒)
 W_EVENT=${APM_RL_W_EVENT:-500}          # memory.events 的 max 增量视为压力的窗口
 W_STABLE=${APM_RL_W_STABLE:-300}        # 收紧 压力 GC 之后允许放宽前的最小稳定窗口
-W_CALM=${APM_RL_W_CALM:-1000}           # 低于 P_LOW 持续多久才退出压力保护
+W_CALM=${APM_RL_W_CALM:-1000}           # 压力条件消失持续多久才退出压力保护
 W_POSTGC=${APM_RL_W_POSTGC:-1000}       # GC 之后禁止放宽的窗口
 RELAX_INT=${APM_RL_RELAX_INT:-100}      # 两次放宽之间的最小间隔
 STEP_MIN=${APM_RL_STEP_MIN:-32}         # 每次放宽的最小 FD 数
@@ -51,16 +53,22 @@ W_PEAK=${APM_RL_W_PEAK:-6000}           # 连接峰值的记忆窗口
 T_UNKNOWN=${APM_RL_T_UNKNOWN:-3000}     # 内存数据缺失多久后释放限制并降级
 T_REBASE=${APM_RL_T_REBASE:-30000}      # 空闲多久后允许重设空载基线
 F0_DEFAULT=${APM_RL_F0_DEFAULT:-30}     # 空闲时 sing-box 的 FD 数 (取到更小的值就更新)
-FAST=${APM_RL_FAST:-0.2}                # 压力下的采样周期 (秒)
+FAST=${APM_RL_FAST:-0.3}
+MID=${APM_RL_MID:-0.5}                # 压力下的采样周期 (秒)
 SLOW=${APM_RL_SLOW:-1}                  # 平静时的采样周期 (秒)
 GC_FAILS_MAX=3
 TIGHT_MIN=16                            # 收紧幅度小于它不写 避免频繁派生进程
 
 # 取数值参数 非数字回到默认 避免坏配置让控制器算错
 _num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
-for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_LOW W_EVENT W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_UNKNOWN T_REBASE F0_DEFAULT; do
+for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_UNKNOWN T_REBASE F0_DEFAULT; do
     eval "_v=\$$_n"
     _num "$_v" || { eval "$_n=1"; TUNING_BAD=yes; }
+done
+# 采样周期允许小数 非法值回到默认
+for _n in FAST MID SLOW; do
+    eval "_v=\$$_n"
+    case $_v in ''|*[!0-9.]*|*.*.*|.*|*.) eval "$_n=1"; TUNING_BAD=yes ;; esac
 done
 [ "$CFD_FLOOR_KB" -ge 1 ] || CFD_FLOOR_KB=1
 [ "$R_PCT" -le 90 ] || R_PCT=90
@@ -213,6 +221,7 @@ mem_read() { # 设置 UK (anon+kernel+sock KiB) MAXEV 失败返回非零
     _a=; _b=; _s=
     while read -r _k _v; do
         case $_k in anon) _a=$_v ;; kernel) _b=$_v ;; sock) _s=$_v ;; esac
+        [ -z "$_a" ] || [ -z "$_b" ] || [ -z "$_s" ] || break
     done < "$CGDIR/memory.stat" 2>/dev/null
     _num "$_a" && _num "$_b" && _num "$_s" || return 1
     UK=$(( (_a + _b + _s) / 1024 ))
@@ -239,8 +248,8 @@ write_state() {
     local _ctl
     if [ -n "$DEG" ]; then _ctl="degraded:$DEG"; else _ctl=$CONTROL; fi
     # 一次写完整内容 以 end=1 结尾 读取方遇到缺失 end 的内容重读
-    printf 'schema=1\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\npid=%s\nkey=%s\nlast_event=%s\nts_up=%s\ntuning=%s\nresid_kib=%s\npeak_fds=%s\nend=1\n' \
-        "$_ctl" "$STATE" "$GCS" "${CUR:-0}" "${ORIG_SOFT:-0}" "$F" "$CAPF" "${UK:-0}" "$LK" "${TPID:-0}" "${TKEY:-none}" "$LAST_EVENT" "$NOW" "${TUNING_BAD:+ignored}" "$RESID" "$PEAKF" > "$RUN/state" 2>/dev/null
+    printf 'schema=1\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\npid=%s\nkey=%s\nlast_event=%s\nts_up=%s\ntuning=%s\nresid_kib=%s\npeak_fds=%s\nu0_kib=%s\ncfd_kib=%s\nend=1\n' \
+        "$_ctl" "$STATE" "$GCS" "${CUR:-0}" "${ORIG_SOFT:-0}" "$F" "$CAPF" "${UK:-0}" "$LK" "${TPID:-0}" "${TKEY:-none}" "$LAST_EVENT" "$NOW" "${TUNING_BAD:+ignored}" "$RESID" "$PEAKF" "${U0V:-0}" "${CFDV:-0}" > "$RUN/state" 2>/dev/null
     UWR=$NOW
 }
 
@@ -262,13 +271,12 @@ cmd_status() {
 
 CUR=0
 cmd_run() {
-    local _tick _lastkey _L _lastprobe _prevF _prevU _c _F0 _U0 _cfd _Rk _Ls _inst _target _step _want _cap
-    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw
+    local _tick _lastkey _L _lastprobe _prevF _c _F0 _U0 _cfd _Rk _Ls _inst _um _target _step _want _cap
+    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real
     _tick=$SLOW
     _lastkey=
     _lastprobe=0
     _prevF=0
-    _prevU=0
     _F0=$F0_DEFAULT
     _U0=0
     _cfd=$CFD_FLOOR_KB
@@ -276,6 +284,9 @@ cmd_run() {
     _t_relax=0
     _t_event=-1000000
     _t_calm=0
+    _uref=-1
+    _t_uref=0
+    _t_grow=-1000000
     _t_gc=-1000000
     _gc_cd=$GC_CD0
     _gc_pre=0
@@ -318,7 +329,6 @@ cmd_run() {
                 fi
                 _lastkey=$TKEY
                 _prevF=0
-                _prevU=0
                 _cfd=$CFD_FLOOR_KB
                 _U0=0
                 _unknown_since=0
@@ -367,21 +377,26 @@ cmd_run() {
                 _Rk=$((LK * R_PCT / 100))
                 [ "$_Rk" -ge "$R_MIN_KB" ] || _Rk=$R_MIN_KB
                 _Ls=$((LK - _Rk))
-                # 每 FD 成本在线估计 上行 (FD 与内存同时增加) 才更新 且不低于下限
-                if [ "$_prevF" -gt 0 ] && [ $((F - _prevF)) -ge 20 ] && [ $((UK - _prevU)) -gt 0 ]; then
-                    _c=$(( (UK - _prevU) / (F - _prevF) ))
+                # 每 FD 成本在线估计 用相对空载基线的累计平均 (连接足够多时才估计 且不低于下限) 连接数下降时不更新
+                if [ "$_U0" -gt 0 ] && [ $((F - _F0)) -ge 100 ] && [ "$F" -ge "$_prevF" ] && [ "$UK" -gt "$_U0" ]; then
+                    _c=$(( (UK - _U0) / (F - _F0) ))
                     [ "$_c" -ge "$CFD_FLOOR_KB" ] || _c=$CFD_FLOOR_KB
                     [ "$_c" -le $((CFD_FLOOR_KB * 8)) ] || _c=$((CFD_FLOOR_KB * 8))
                     _cfd=$(( (_cfd * 7 + _c * 3) / 10 ))
                     [ "$_cfd" -ge "$CFD_FLOOR_KB" ] || _cfd=$CFD_FLOOR_KB
                 fi
-                if [ "$_prevF" -eq 0 ] || [ $((F - _prevF)) -ge 20 ] || [ $((_prevF - F)) -ge 20 ]; then _prevF=$F; _prevU=$UK; fi
-                # 空载基线 U0 只向下修正 起始值取当前模型的反推 (等于瞬时守卫 不会比实际更宽松)
-                _cap=$((F - _F0))
-                [ "$_cap" -gt 0 ] || _cap=0
-                _cap=$((UK - _cfd * _cap))
-                [ "$_cap" -gt 0 ] || _cap=0
-                if [ "$_U0" -eq 0 ] || [ "$_cap" -lt "$_U0" ]; then _U0=$_cap; fi
+                _prevF=$F
+                # 空载基线 U0 只在连接基本退光时测量与向下修正 不从增长期的曲线反推 (反推会把增长期的瞬时垃圾误算成每连接成本 把 U0 压到接近 0)
+                # 目标进程中途才被看到且已经有大量连接时 用成本下限反推一个起始值 之后连接退光再修正
+                if [ "$F" -le $((_F0 + 2 * SPARE)) ]; then
+                    if [ "$_U0" -eq 0 ] || [ "$UK" -lt "$_U0" ]; then _U0=$UK; fi
+                elif [ "$_U0" -eq 0 ]; then
+                    _cap=$((UK - CFD_FLOOR_KB * (F - _F0)))
+                    [ "$_cap" -gt 0 ] || _cap=$UK
+                    _U0=$_cap
+                fi
+                U0V=$_U0
+                CFDV=$_cfd
                 # 预算上限 (慢变量) 与瞬时守卫
                 if [ "$_Ls" -gt "$_U0" ]; then CAPF=$((_F0 + (_Ls - _U0) / _cfd)); else CAPF=$((F + SPARE)); fi
                 if [ "$_Ls" -gt "$UK" ]; then _inst=$((F + (_Ls - UK) / _cfd)); else _inst=$F; fi
@@ -392,19 +407,41 @@ cmd_run() {
                 # 压力信号
                 if [ "$_lastmax" -ge 0 ] && [ "$MAXEV" -gt "$_lastmax" ]; then _t_event=$NOW; fi
                 _lastmax=$MAXEV
+                # 内存增长观察 单个窗口内增加超过 GROW_KB 算增长 并保持 W_EVENT
+                if [ "$_uref" -lt 0 ]; then _uref=$UK; _t_uref=$NOW
+                elif [ $((NOW - _t_uref)) -ge "$W_GROW" ]; then
+                    if [ $((UK - _uref)) -ge "$GROW_KB" ]; then _t_grow=$NOW; fi
+                    _uref=$UK
+                    _t_uref=$NOW
+                fi
+                _growing=no
+                [ $((NOW - _t_grow)) -ge "$W_EVENT" ] || _growing=yes
+                # 压力 = 高水位且仍在增长 或 极高水位 或 刚发生 max 事件 (Go 堆退光连接后的残留不算压力 它会被后续连接复用)
                 _prs_now=no
-                if [ $((UK * 100)) -ge $((LK * P_HIGH)) ] || [ $((NOW - _t_event)) -lt "$W_EVENT" ]; then _prs_now=yes; fi
+                if [ $((UK * 100)) -ge $((LK * P_CRIT)) ] || [ $((NOW - _t_event)) -lt "$W_EVENT" ]; then _prs_now=yes
+                elif [ $((UK * 100)) -ge $((LK * P_HIGH)) ] && [ "$_growing" = yes ]; then _prs_now=yes; fi
                 if [ "$_prs_now" = yes ]; then
                     if [ "$_prs" = no ]; then log "压力保护 used=${UK}KiB limit=${LK}KiB max_events=$MAXEV soft=$CUR"; LAST_EVENT=pressure; fi
                     _prs=yes
                     _t_calm=$NOW
-                elif [ "$_prs" = yes ] && [ $((UK * 100)) -lt $((LK * P_LOW)) ] && [ $((NOW - _t_calm)) -ge "$W_CALM" ]; then
+                elif [ "$_prs" = yes ] && [ $((NOW - _t_calm)) -ge "$W_CALM" ]; then
                     _prs=no
                     log "压力解除"
                     LAST_EVENT=pressure-clear
                 fi
-                [ "$_prs" = no ] || _tick=$FAST
                 [ $((UK * 100)) -lt $((LK * 70)) ] || _tick=$FAST
+                if [ "$_prs" = yes ]; then
+                    # 已经收紧到最低 (soft 紧贴 FD 数) 时没有更快的动作可做 降低采样频率省 CPU
+                    if [ "$CUR" -le $((F + 2 * SPARE)) ]; then _tick=$MID; else _tick=$FAST; fi
+                fi
+                # 瞬时守卫 内存正在增长或接近极限时用真实内存 (只会收紧) 否则用模型 (残留垃圾可被后续连接复用 预算上限已按模型计入 增长出现时压力检测立即收紧)
+                _real=no
+                if [ "$_growing" = yes ] || [ $((UK * 100)) -ge $((LK * P_CRIT)) ]; then _real=yes; fi
+                if [ "$_real" = no ]; then
+                    _target=$CAPF
+                    [ "$_target" -ge $((F + SPARE)) ] || _target=$((F + SPARE))
+                    [ "$_target" -le "$ORIG_SOFT" ] || _target=$ORIG_SOFT
+                fi
                 # 决策 收紧立即 放宽需全部条件
                 _want=$CUR
                 if [ "$_initw" = yes ]; then
