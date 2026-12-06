@@ -173,6 +173,15 @@ APM_RL_PRLIMIT="$D/bin/no-such-prlimit" start_daemon
 sleep 0.4
 assert_eq "prlimit 缺失时 control=degraded:no-prlimit" degraded:no-prlimit "$(sget control)"
 stop_daemon
+# prlimit 后来可用 控制器在重新探测间隔后自愈 不需要重启服务
+cp "$D/bin/prlimit" "$D/bin/late-prlimit.tmp"
+APM_RL_PRLIMIT="$D/bin/late-prlimit" APM_RL_T_REPROBE=20 start_daemon
+sleep 0.4
+assert_eq "prlimit 暂时缺失时降级" degraded:no-prlimit "$(sget control)"
+mv "$D/bin/late-prlimit.tmp" "$D/bin/late-prlimit"
+waitkv control effective 4 && t_pass "prlimit 出现后自动自愈为 effective" || t_fail "prlimit 出现后没有自愈" "$(sget control)"
+stop_daemon
+rm -f "$D/bin/late-prlimit"
 export APM_RL_PRLIMIT="$D/bin/prlimit"
 
 # ---- 内存数据缺失 保持不放宽 超时后释放到原值并降级 恢复后自动回到生效 ----
@@ -226,6 +235,20 @@ setlim 300 2097152
 rm -f "$RUN/orig"
 sh "$DAEMON" release
 assert_eq "记录丢失且 soft 明显低于 hard 时 release 恢复到 hard" 2097152 "$(getsoft)"
+setlim 2097151 2097152
+
+# ---- 运行中原始记录被删除 控制器用内存副本重建 之后 release 仍恢复到真正的原值 ----
+stop_daemon
+rm -f "$RUN/state" "$RUN/orig"
+setlim 2097151 2097152; setfd 30; setmem 29
+start_daemon
+waitkv control effective 3
+rm -f "$RUN/orig"
+_n=40; while [ ! -f "$RUN/orig" ] && [ "$_n" -gt 0 ]; do sleep 0.1; _n=$((_n - 1)); done
+[ -f "$RUN/orig" ] && t_pass "运行中被删除的原始记录已重建" || t_fail "原始记录没有重建"
+kill9
+sh "$DAEMON" release
+assert_eq "重建后 release 恢复到真正的原值而不是 hard" 2097151 "$(getsoft)"
 setlim 2097151 2097152
 
 # ---- 目标进程重启 (starttime 变化) 重新记录原值并重新起步 ----

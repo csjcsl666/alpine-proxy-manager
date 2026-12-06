@@ -50,6 +50,7 @@ GC_CD_MAX=${APM_RL_GC_CD_MAX:-30000}    # GC 冷却上限
 G_MIN_KB=${APM_RL_G_MIN_KB:-8192}       # 触发 GC 的内存残差下限
 G_MIN_PCT=${APM_RL_G_MIN_PCT:-10}       # 触发 GC 的内存残差占上限的比例
 W_PEAK=${APM_RL_W_PEAK:-6000}           # 连接峰值的记忆窗口
+T_REPROBE=${APM_RL_T_REPROBE:-1000}       # 降级后重新探测权限的间隔 (厘秒) 条件恢复即自愈
 T_UNKNOWN=${APM_RL_T_UNKNOWN:-3000}     # 内存数据缺失多久后释放限制并降级
 T_REBASE=${APM_RL_T_REBASE:-30000}      # 空闲多久后允许重设空载基线
 F0_DEFAULT=${APM_RL_F0_DEFAULT:-30}     # 空闲时 sing-box 的 FD 数 (取到更小的值就更新)
@@ -61,7 +62,7 @@ TIGHT_MIN=16                            # 收紧幅度小于它不写 避免频�
 
 # 取数值参数 非数字回到默认 避免坏配置让控制器算错
 _num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
-for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_UNKNOWN T_REBASE F0_DEFAULT; do
+for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
     eval "_v=\$$_n"
     _num "$_v" || { eval "$_n=1"; TUNING_BAD=yes; }
 done
@@ -135,6 +136,13 @@ read_limits() { # pid
     _num "$SOFT" && _num "$HARD"
 }
 
+# prlimit 是否可执行 (不用 command -v 单独判断 BusyBox ash 会缓存已执行过的命令位置 文件被移走后仍报告存在)
+have_prlimit() {
+    local _pp
+    _pp=$(command -v "$PRLIMIT" 2>/dev/null) || return 1
+    [ -x "$_pp" ]
+}
+
 DEG=
 degrade() { # 原因 原因变化才记录
     if [ "$DEG" != "$1" ]; then DEG=$1; LAST_EVENT="degraded:$1"; log "降级 control=degraded:$1"; fi
@@ -144,7 +152,7 @@ undegrade() { [ -z "$DEG" ] || { log "恢复 control=effective"; LAST_EVENT=reco
 # 修改 soft 并校验确实生效 失败立即降级并记录 绝不静默
 setsoft() { # pid soft hard
     local _err
-    command -v "$PRLIMIT" >/dev/null 2>&1 || { degrade no-prlimit; return 1; }
+    have_prlimit || { degrade no-prlimit; return 1; }
     _err=$("$PRLIMIT" --pid="$1" --nofile="$2:$3" 2>&1) || { degrade "no-permission:$(printf %s "$_err" | tr -c 'A-Za-z0-9:._=,-' '_' | cut -c1-60)"; return 1; }
     read_limits "$1" || { degrade verify-unreadable; return 1; }
     [ "$SOFT" = "$2" ] || { degrade "verify-mismatch:want=$2,got=$SOFT"; return 1; }
@@ -155,7 +163,7 @@ setsoft() { # pid soft hard
 probe_perm() { # pid
     local _err
     read_limits "$1" || { degrade verify-unreadable; return 1; }
-    command -v "$PRLIMIT" >/dev/null 2>&1 || { degrade no-prlimit; return 1; }
+    have_prlimit || { degrade no-prlimit; return 1; }
     _err=$("$PRLIMIT" --pid="$1" --nofile="$SOFT:$HARD" 2>&1) || { degrade "no-permission:$(printf %s "$_err" | tr -c 'A-Za-z0-9:._=,-' '_' | cut -c1-60)"; return 1; }
     undegrade
     return 0
@@ -164,6 +172,7 @@ probe_perm() { # pid
 ORIG_KEY=
 ORIG_SOFT=
 ORIG_HARD=
+ORIG_MEM=
 load_orig() { ORIG_KEY=; ORIG_SOFT=; ORIG_HARD=; [ -r "$RUN/orig" ] && read -r ORIG_KEY ORIG_SOFT ORIG_HARD < "$RUN/orig"; _num "$ORIG_SOFT" && _num "$ORIG_HARD"; }
 
 # 把目标恢复到原始 soft 记录丢失时按 hard 恢复 (新进程默认 soft 接近 hard)
@@ -272,7 +281,7 @@ cmd_status() {
 CUR=0
 cmd_run() {
     local _tick _lastkey _L _lastprobe _prevF _c _F0 _U0 _cfd _Rk _Ls _inst _um _target _step _want _cap
-    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real
+    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe
     _tick=$SLOW
     _lastkey=
     _lastprobe=0
@@ -285,6 +294,7 @@ cmd_run() {
     _t_event=-1000000
     _t_calm=0
     _uref=-1
+    _t_reprobe=0
     _t_uref=0
     _t_grow=-1000000
     _t_gc=-1000000
@@ -326,6 +336,7 @@ cmd_run() {
                         printf '%s %s %s\n' "$TKEY" "$SOFT" "$HARD" > "$RUN/orig.tmp" 2>/dev/null && mv -f -- "$RUN/orig.tmp" "$RUN/orig"
                         load_orig
                     fi
+                    ORIG_MEM="$ORIG_KEY $ORIG_SOFT $ORIG_HARD"
                 fi
                 _lastkey=$TKEY
                 _prevF=0
@@ -349,9 +360,20 @@ cmd_run() {
                 probe_perm "$TPID" && restore
                 _lastprobe=$NOW
             fi
+            # 原始 soft 记录被删除时按内存里的副本重建 (不再退回 hard 的近似值)
+            if [ ! -r "$RUN/orig" ] && [ -n "$ORIG_MEM" ]; then
+                printf '%s\n' "$ORIG_MEM" > "$RUN/orig.tmp" 2>/dev/null && mv -f -- "$RUN/orig.tmp" "$RUN/orig" && log "原始记录丢失 已按内存副本重建"
+            fi
             load_orig
             read_limits "$TPID"
             CUR=${SOFT:-0}
+            case $DEG in
+                no-prlimit|no-permission*|verify-*)
+                    if [ $((NOW - _t_reprobe)) -ge "$T_REPROBE" ]; then
+                        _t_reprobe=$NOW
+                        if probe_perm "$TPID"; then _initw=yes; fi
+                    fi ;;
+            esac
             [ -n "${ORIG_SOFT:-}" ] || ORIG_SOFT=$HARD
             # 当前 FD 数 (glob 展开是 sh 内建)
             set -- "$PROC/$TPID"/fd/*
