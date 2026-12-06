@@ -1,0 +1,507 @@
+#!/bin/sh
+# shellcheck shell=sh
+# 动态资源管理控制器 (V110-001) OpenRC 服务 apm-rlctl 通过 /bin/sh 直接运行本文件 以 sing-box 用户运行
+# 独立的最小脚本 不加载 Manager 的任何模块 稳态不 fork 外部命令 (只有改限制 调用 GC 与轮转日志时才派生)
+#
+# 做什么
+#   用 prlimit 运行期调整 sing-box 进程的 RLIMIT_NOFILE soft (只改 soft 不改 hard 不超过原始 soft) 作为连接准入手段
+#   上限 cap_fd 由内存档位的预算模型算出 (慢变量) 瞬时余量只能收紧 不能把 soft 放宽到 cap_fd 之上
+#   放宽有速率限制 观察窗口与迟滞 GC 只在连接回落且内存残差较大时作为回收辅助 不参与放宽计算
+# 不做什么
+#   不杀连接 不重启 Core 不改 Core 配置 不改 hard 不使用 sudo 不扩大权限 不记录连接地址 端口 流量内容 凭据
+# 局限
+#   RLIMIT 不是内存硬保护 已建立连接 Go 堆垃圾 协程栈的增长它管不住
+#   周期采样抓不到毫秒级峰值
+# 子命令  run (常驻)  release (恢复原始 soft)  status (显示状态文件)
+# 测试用环境变量  APM_SYSROOT APM_RL_PROC APM_RL_CGROOT APM_RL_RUN APM_RL_LOG APM_RL_SVCPID APM_RL_PRLIMIT APM_RL_ONCE=1
+# 参数默认值见下 可由 /etc/conf.d/apm-rlctl 里的 export APM_RL_<名字>=值 覆盖 (时间单位厘秒 内存单位 KiB)
+set -u
+
+R=${APM_SYSROOT:-}
+PROC=${APM_RL_PROC:-$R/proc}
+CGROOT=${APM_RL_CGROOT:-$R/sys/fs/cgroup}
+RUN=${APM_RL_RUN:-$R/run/apm-rlctl}
+LOGF=${APM_RL_LOG:-$R/var/log/apm-rlctl.log}
+SVCPID=${APM_RL_SVCPID:-$R/run/sing-box.pid}
+UPTIME=${APM_RL_UPTIME:-$PROC/uptime}
+PRLIMIT=${APM_RL_PRLIMIT:-prlimit}
+NCBIN=${APM_RL_NC:-nc}
+
+GC=${APM_RL_GC:-off}                    # auto 才会调用 /debug/gc
+DBGPORT=${APM_RL_DBGPORT:-}             # 回环调试监听端口 没有则 GC 不可用
+R_MIN_KB=${APM_RL_R_MIN_KB:-6144}       # 安全预留下限
+R_PCT=${APM_RL_R_PCT:-10}               # 安全预留占上限的比例
+CFD_FLOOR_KB=${APM_RL_CFD_FLOOR_KB:-60} # 每个 FD 的内存成本下限 (实测每连接约 111 KiB 含 2 个 FD)
+SPARE=${APM_RL_SPARE:-16}               # 永远保留给 sing-box 内部使用的备用 FD
+INIT_FDS=${APM_RL_INIT_FDS:-64}         # 新目标起步时允许的新增 FD
+P_HIGH=${APM_RL_P_HIGH:-88}             # 进入压力保护的使用率 (百分比)
+P_LOW=${APM_RL_P_LOW:-80}               # 解除压力保护的使用率
+W_EVENT=${APM_RL_W_EVENT:-500}          # memory.events 的 max 增量视为压力的窗口
+W_STABLE=${APM_RL_W_STABLE:-300}        # 收紧 压力 GC 之后允许放宽前的最小稳定窗口
+W_CALM=${APM_RL_W_CALM:-1000}           # 低于 P_LOW 持续多久才退出压力保护
+W_POSTGC=${APM_RL_W_POSTGC:-1000}       # GC 之后禁止放宽的窗口
+RELAX_INT=${APM_RL_RELAX_INT:-100}      # 两次放宽之间的最小间隔
+STEP_MIN=${APM_RL_STEP_MIN:-32}         # 每次放宽的最小 FD 数
+STEP_PCT=${APM_RL_STEP_PCT:-10}         # 每次放宽占 cap_fd 的比例
+GC_CD0=${APM_RL_GC_CD0:-3000}           # GC 冷却初值
+GC_CD_MAX=${APM_RL_GC_CD_MAX:-30000}    # GC 冷却上限
+G_MIN_KB=${APM_RL_G_MIN_KB:-8192}       # 触发 GC 的内存残差下限
+G_MIN_PCT=${APM_RL_G_MIN_PCT:-10}       # 触发 GC 的内存残差占上限的比例
+W_PEAK=${APM_RL_W_PEAK:-6000}           # 连接峰值的记忆窗口
+T_UNKNOWN=${APM_RL_T_UNKNOWN:-3000}     # 内存数据缺失多久后释放限制并降级
+T_REBASE=${APM_RL_T_REBASE:-30000}      # 空闲多久后允许重设空载基线
+F0_DEFAULT=${APM_RL_F0_DEFAULT:-30}     # 空闲时 sing-box 的 FD 数 (取到更小的值就更新)
+FAST=${APM_RL_FAST:-0.2}                # 压力下的采样周期 (秒)
+SLOW=${APM_RL_SLOW:-1}                  # 平静时的采样周期 (秒)
+GC_FAILS_MAX=3
+TIGHT_MIN=16                            # 收紧幅度小于它不写 避免频繁派生进程
+
+# 取数值参数 非数字回到默认 避免坏配置让控制器算错
+_num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
+for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_LOW W_EVENT W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_UNKNOWN T_REBASE F0_DEFAULT; do
+    eval "_v=\$$_n"
+    _num "$_v" || { eval "$_n=1"; TUNING_BAD=yes; }
+done
+[ "$CFD_FLOOR_KB" -ge 1 ] || CFD_FLOOR_KB=1
+[ "$R_PCT" -le 90 ] || R_PCT=90
+
+mkdir -p -- "$RUN" 2>/dev/null
+
+NOW=0
+now_cs() { # 设置 NOW (厘秒) 不派生进程
+    local _a
+    read -r _a _ < "$UPTIME" 2>/dev/null || { NOW=$((NOW + 100)); return 1; }
+    NOW=${_a%.*}${_a#*.}
+}
+
+LOGN=0
+log() {
+    LOGN=$((LOGN + 1))
+    printf '%s %s\n' "$NOW" "$*" >> "$LOGF" 2>/dev/null || return 0
+    if [ $((LOGN % 200)) -eq 0 ]; then
+        _lsz=$(wc -c < "$LOGF" 2>/dev/null)
+        if [ "${_lsz:-0}" -gt 262144 ] 2>/dev/null; then mv -f -- "$LOGF" "$LOGF.1" 2>/dev/null; fi
+    fi
+    return 0
+}
+
+# ---- 目标进程与限制 ----
+
+TPID=
+TKEY=
+find_target() {
+    local _sup _c _comm _st
+    TPID=
+    TKEY=
+    read -r _sup < "$SVCPID" 2>/dev/null || return 1
+    [ -d "$PROC/$_sup" ] || return 1
+    # supervise-daemon 的 pidfile 是监督者 取它的子进程 (children 文件没有结尾换行 read 返回非零但变量已读到)
+    read -r _c _ < "$PROC/$_sup/task/$_sup/children" 2>/dev/null
+    [ -n "$_c" ] || return 1
+    read -r _comm < "$PROC/$_c/comm" 2>/dev/null || return 1
+    [ "$_comm" = sing-box ] || return 1
+    _st=$(cat "$PROC/$_c/stat" 2>/dev/null) || return 1
+    # shellcheck disable=SC2086
+    set -- ${_st##*) }
+    TPID=$_c
+    TKEY="$_c:${20}"
+    return 0
+}
+
+SOFT=
+HARD=
+read_limits() { # pid
+    local _l
+    SOFT=
+    HARD=
+    while read -r _l; do
+        case $_l in
+            'Max open files'*)
+                # shellcheck disable=SC2086
+                set -- $_l
+                SOFT=$4
+                HARD=$5
+                break ;;
+        esac
+    done < "$PROC/$1/limits" 2>/dev/null
+    _num "$SOFT" && _num "$HARD"
+}
+
+DEG=
+degrade() { # 原因 原因变化才记录
+    if [ "$DEG" != "$1" ]; then DEG=$1; LAST_EVENT="degraded:$1"; log "降级 control=degraded:$1"; fi
+}
+undegrade() { [ -z "$DEG" ] || { log "恢复 control=effective"; LAST_EVENT=recovered; DEG=; }; }
+
+# 修改 soft 并校验确实生效 失败立即降级并记录 绝不静默
+setsoft() { # pid soft hard
+    local _err
+    command -v "$PRLIMIT" >/dev/null 2>&1 || { degrade no-prlimit; return 1; }
+    _err=$("$PRLIMIT" --pid="$1" --nofile="$2:$3" 2>&1) || { degrade "no-permission:$(printf %s "$_err" | tr -c 'A-Za-z0-9:._=,-' '_' | cut -c1-60)"; return 1; }
+    read_limits "$1" || { degrade verify-unreadable; return 1; }
+    [ "$SOFT" = "$2" ] || { degrade "verify-mismatch:want=$2,got=$SOFT"; return 1; }
+    return 0
+}
+
+# 无副作用的权限探测 把 soft 写成与当前相同的值
+probe_perm() { # pid
+    local _err
+    read_limits "$1" || { degrade verify-unreadable; return 1; }
+    command -v "$PRLIMIT" >/dev/null 2>&1 || { degrade no-prlimit; return 1; }
+    _err=$("$PRLIMIT" --pid="$1" --nofile="$SOFT:$HARD" 2>&1) || { degrade "no-permission:$(printf %s "$_err" | tr -c 'A-Za-z0-9:._=,-' '_' | cut -c1-60)"; return 1; }
+    undegrade
+    return 0
+}
+
+ORIG_KEY=
+ORIG_SOFT=
+ORIG_HARD=
+load_orig() { ORIG_KEY=; ORIG_SOFT=; ORIG_HARD=; [ -r "$RUN/orig" ] && read -r ORIG_KEY ORIG_SOFT ORIG_HARD < "$RUN/orig"; _num "$ORIG_SOFT" && _num "$ORIG_HARD"; }
+
+# 把目标恢复到原始 soft 记录丢失时按 hard 恢复 (新进程默认 soft 接近 hard)
+restore() {
+    local _want _old
+    find_target || return 0
+    read_limits "$TPID" || return 1
+    _old=$SOFT
+    _want=$HARD
+    if load_orig && [ "$ORIG_KEY" = "$TKEY" ]; then
+        _want=$ORIG_SOFT
+    elif [ "$SOFT" -ge $((HARD - 1)) ] 2>/dev/null; then
+        return 0
+    fi
+    if [ "$SOFT" != "$_want" ]; then
+        if setsoft "$TPID" "$_want" "$HARD"; then log "恢复 pid=$TPID soft $_old -> $_want hard=$HARD"; LAST_EVENT=restored; return 0; fi
+        return 1
+    fi
+    return 0
+}
+
+# ---- 内存读取 ----
+
+CGDIR=
+CGL=
+find_cgroup() { # 从目标进程所在 cgroup 向上 取数值上限最小的一层
+    local _p _d _m _best
+    CGDIR=
+    CGL=
+    _best=
+    _p=$(sed -n 's/^0:://p' "$PROC/$TPID/cgroup" 2>/dev/null | head -n 1)
+    [ "$_p" = / ] && _p=
+    _d=$_p
+    while :; do
+        if [ -r "$CGROOT$_d/memory.max" ] && [ -r "$CGROOT$_d/memory.stat" ]; then
+            read -r _m < "$CGROOT$_d/memory.max" 2>/dev/null
+            if _num "$_m" && [ "$_m" -gt 0 ] && { [ -z "$_best" ] || [ "$_m" -le "$_best" ]; }; then _best=$_m; CGDIR=$CGROOT$_d; fi
+        fi
+        [ -n "$_d" ] || break
+        _d=${_d%/*}
+    done
+    [ -n "$CGDIR" ] && CGL=$_best
+}
+
+UK=
+MAXEV=
+mem_read() { # 设置 UK (anon+kernel+sock KiB) MAXEV 失败返回非零
+    local _k _v _a _b _s _L
+    UK=
+    MAXEV=
+    [ -n "$CGDIR" ] || return 1
+    read -r _L < "$CGDIR/memory.max" 2>/dev/null || return 1
+    _num "$_L" || return 1
+    CGL=$_L
+    _a=; _b=; _s=
+    while read -r _k _v; do
+        case $_k in anon) _a=$_v ;; kernel) _b=$_v ;; sock) _s=$_v ;; esac
+    done < "$CGDIR/memory.stat" 2>/dev/null
+    _num "$_a" && _num "$_b" && _num "$_s" || return 1
+    UK=$(( (_a + _b + _s) / 1024 ))
+    while read -r _k _v; do
+        [ "$_k" = max ] && { MAXEV=$_v; break; }
+    done < "$CGDIR/memory.events" 2>/dev/null
+    _num "$MAXEV" || MAXEV=0
+    return 0
+}
+
+# ---- 状态文件 ----
+
+LAST_EVENT=none
+RESID=0
+PEAKF=0
+CONTROL=effective
+STATE=init
+GCS=off
+CAPF=0
+F=0
+LK=0
+UWR=0
+write_state() {
+    local _ctl
+    if [ -n "$DEG" ]; then _ctl="degraded:$DEG"; else _ctl=$CONTROL; fi
+    # 一次写完整内容 以 end=1 结尾 读取方遇到缺失 end 的内容重读
+    printf 'schema=1\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\npid=%s\nkey=%s\nlast_event=%s\nts_up=%s\ntuning=%s\nresid_kib=%s\npeak_fds=%s\nend=1\n' \
+        "$_ctl" "$STATE" "$GCS" "${CUR:-0}" "${ORIG_SOFT:-0}" "$F" "$CAPF" "${UK:-0}" "$LK" "${TPID:-0}" "${TKEY:-none}" "$LAST_EVENT" "$NOW" "${TUNING_BAD:+ignored}" "$RESID" "$PEAKF" > "$RUN/state" 2>/dev/null
+    UWR=$NOW
+}
+
+# ---- 命令 ----
+
+cmd_release() {
+    now_cs
+    restore
+    _rc=$?
+    log "release rc=$_rc"
+    return "$_rc"
+}
+
+cmd_status() {
+    [ -r "$RUN/state" ] && cat "$RUN/state" || { echo "control=none"; return 1; }
+}
+
+# ---- 主循环 ----
+
+CUR=0
+cmd_run() {
+    local _tick _lastkey _L _lastprobe _prevF _prevU _c _F0 _U0 _cfd _Rk _Ls _inst _target _step _want _cap
+    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw
+    _tick=$SLOW
+    _lastkey=
+    _lastprobe=0
+    _prevF=0
+    _prevU=0
+    _F0=$F0_DEFAULT
+    _U0=0
+    _cfd=$CFD_FLOOR_KB
+    _t_tighten=0
+    _t_relax=0
+    _t_event=-1000000
+    _t_calm=0
+    _t_gc=-1000000
+    _gc_cd=$GC_CD0
+    _gc_pre=0
+    _gc_wait=0
+    _gcfails=0
+    _unknown_since=0
+    PEAKF=0
+    _peakT=0
+    _idle_since=0
+    _lastmax=-1
+    _settle_until=0
+    _prs=no
+    _initw=no
+    case $GC:$DBGPORT in auto:[0-9]*) GCS=available ;; *) GCS=off ;; esac
+    trap 'now_cs; log "SIGTERM 恢复限制后退出"; restore; write_state; exit 0' TERM INT HUP
+    now_cs
+    log "启动 R_MIN=${R_MIN_KB}KiB R_PCT=$R_PCT gc=$GCS"
+    restore
+    while :; do
+        _tick=$SLOW
+        now_cs
+        if ! find_target; then
+            STATE=init
+            CONTROL=effective
+            TKEY=
+            _lastkey=
+            CAPF=0
+            F=0
+            CUR=0
+            [ "$LAST_EVENT" = waiting-target ] || { LAST_EVENT=waiting-target; log "等待目标进程"; }
+        else
+            if [ "$TKEY" != "$_lastkey" ]; then
+                # 新进程或重启后第一次看到 记录原始 soft 并先收紧到保守起步
+                if read_limits "$TPID"; then
+                    if load_orig && [ "$ORIG_KEY" = "$TKEY" ]; then :
+                    else
+                        printf '%s %s %s\n' "$TKEY" "$SOFT" "$HARD" > "$RUN/orig.tmp" 2>/dev/null && mv -f -- "$RUN/orig.tmp" "$RUN/orig"
+                        load_orig
+                    fi
+                fi
+                _lastkey=$TKEY
+                _prevF=0
+                _prevU=0
+                _cfd=$CFD_FLOOR_KB
+                _U0=0
+                _unknown_since=0
+                _idle_since=$NOW
+                PEAKF=0
+                _peakT=$NOW
+                _settle_until=0
+                _initw=yes
+                _prs=no
+                STATE=init
+                LAST_EVENT="new-target:$TKEY"
+                log "新目标 $TKEY soft=$SOFT hard=$HARD orig=${ORIG_SOFT:-?}"
+                probe_perm "$TPID"
+                _lastprobe=$NOW
+                find_cgroup
+            elif [ -n "$DEG" ] && [ $((NOW - _lastprobe)) -ge 3000 ]; then
+                # 降级时每 30 秒重新探测 权限恢复后自动回到生效 顺便再尝试恢复被卡住的限制
+                probe_perm "$TPID" && restore
+                _lastprobe=$NOW
+            fi
+            load_orig
+            read_limits "$TPID"
+            CUR=${SOFT:-0}
+            [ -n "${ORIG_SOFT:-}" ] || ORIG_SOFT=$HARD
+            # 当前 FD 数 (glob 展开是 sh 内建)
+            set -- "$PROC/$TPID"/fd/*
+            if [ -e "$1" ]; then F=$#; else F=0; fi
+            [ "$F" -ge "$_F0" ] || _F0=$F
+            if [ -z "$CGDIR" ]; then find_cgroup; fi
+            if [ -z "$CGDIR" ]; then
+                degrade no-cgroup
+                [ -z "${CUR:-}" ] || [ "$CUR" = "$ORIG_SOFT" ] || setsoft "$TPID" "$ORIG_SOFT" "$HARD"
+                STATE=unknown
+            elif ! mem_read; then
+                # 内存数据缺失 保持当前限制不放宽 超过 T_UNKNOWN 释放到原值并降级 (避免永久卡低)
+                STATE=unknown
+                [ "$_unknown_since" -ne 0 ] || _unknown_since=$NOW
+                if [ $((NOW - _unknown_since)) -ge "$T_UNKNOWN" ]; then
+                    degrade no-memory-data
+                    if [ "$CUR" != "$ORIG_SOFT" ] && setsoft "$TPID" "$ORIG_SOFT" "$HARD"; then CUR=$ORIG_SOFT; log "数据缺失超时 释放到原值 soft=$CUR"; fi
+                fi
+            else
+                _unknown_since=0
+                case $DEG in no-memory-data|no-cgroup) undegrade ;; esac
+                LK=$((CGL / 1024))
+                _Rk=$((LK * R_PCT / 100))
+                [ "$_Rk" -ge "$R_MIN_KB" ] || _Rk=$R_MIN_KB
+                _Ls=$((LK - _Rk))
+                # 每 FD 成本在线估计 上行 (FD 与内存同时增加) 才更新 且不低于下限
+                if [ "$_prevF" -gt 0 ] && [ $((F - _prevF)) -ge 20 ] && [ $((UK - _prevU)) -gt 0 ]; then
+                    _c=$(( (UK - _prevU) / (F - _prevF) ))
+                    [ "$_c" -ge "$CFD_FLOOR_KB" ] || _c=$CFD_FLOOR_KB
+                    [ "$_c" -le $((CFD_FLOOR_KB * 8)) ] || _c=$((CFD_FLOOR_KB * 8))
+                    _cfd=$(( (_cfd * 7 + _c * 3) / 10 ))
+                    [ "$_cfd" -ge "$CFD_FLOOR_KB" ] || _cfd=$CFD_FLOOR_KB
+                fi
+                if [ "$_prevF" -eq 0 ] || [ $((F - _prevF)) -ge 20 ] || [ $((_prevF - F)) -ge 20 ]; then _prevF=$F; _prevU=$UK; fi
+                # 空载基线 U0 只向下修正 起始值取当前模型的反推 (等于瞬时守卫 不会比实际更宽松)
+                _cap=$((F - _F0))
+                [ "$_cap" -gt 0 ] || _cap=0
+                _cap=$((UK - _cfd * _cap))
+                [ "$_cap" -gt 0 ] || _cap=0
+                if [ "$_U0" -eq 0 ] || [ "$_cap" -lt "$_U0" ]; then _U0=$_cap; fi
+                # 预算上限 (慢变量) 与瞬时守卫
+                if [ "$_Ls" -gt "$_U0" ]; then CAPF=$((_F0 + (_Ls - _U0) / _cfd)); else CAPF=$((F + SPARE)); fi
+                if [ "$_Ls" -gt "$UK" ]; then _inst=$((F + (_Ls - UK) / _cfd)); else _inst=$F; fi
+                _target=$CAPF
+                [ "$_inst" -ge "$_target" ] || _target=$_inst
+                [ "$_target" -ge $((F + SPARE)) ] || _target=$((F + SPARE))
+                [ "$_target" -le "$ORIG_SOFT" ] || _target=$ORIG_SOFT
+                # 压力信号
+                if [ "$_lastmax" -ge 0 ] && [ "$MAXEV" -gt "$_lastmax" ]; then _t_event=$NOW; fi
+                _lastmax=$MAXEV
+                _prs_now=no
+                if [ $((UK * 100)) -ge $((LK * P_HIGH)) ] || [ $((NOW - _t_event)) -lt "$W_EVENT" ]; then _prs_now=yes; fi
+                if [ "$_prs_now" = yes ]; then
+                    if [ "$_prs" = no ]; then log "压力保护 used=${UK}KiB limit=${LK}KiB max_events=$MAXEV soft=$CUR"; LAST_EVENT=pressure; fi
+                    _prs=yes
+                    _t_calm=$NOW
+                elif [ "$_prs" = yes ] && [ $((UK * 100)) -lt $((LK * P_LOW)) ] && [ $((NOW - _t_calm)) -ge "$W_CALM" ]; then
+                    _prs=no
+                    log "压力解除"
+                    LAST_EVENT=pressure-clear
+                fi
+                [ "$_prs" = no ] || _tick=$FAST
+                [ $((UK * 100)) -lt $((LK * 70)) ] || _tick=$FAST
+                # 决策 收紧立即 放宽需全部条件
+                _want=$CUR
+                if [ "$_initw" = yes ]; then
+                    _want=$((F + SPARE + INIT_FDS))
+                    [ "$_want" -le "$_target" ] || _want=$_target
+                    _initw=no
+                    _t_tighten=$NOW
+                elif [ "$_prs" = yes ]; then
+                    if [ "$CUR" -gt $((F + 2 * SPARE)) ]; then _want=$((F + SPARE)); fi
+                elif [ "$_target" -lt "$CUR" ] && { [ $((CUR - _target)) -ge "$TIGHT_MIN" ] || [ "$_target" -le $((F + 2 * SPARE)) ]; }; then
+                    _want=$_target
+                elif [ "$_target" -gt "$CUR" ] && [ $((NOW - _t_tighten)) -ge "$W_STABLE" ] && [ "$NOW" -ge "$_settle_until" ] && [ $((NOW - _t_relax)) -ge "$RELAX_INT" ]; then
+                    _step=$((CAPF * STEP_PCT / 100))
+                    [ "$_step" -ge "$STEP_MIN" ] || _step=$STEP_MIN
+                    _want=$((CUR + _step))
+                    [ "$_want" -le "$_target" ] || _want=$_target
+                fi
+                [ "$_want" -le "$ORIG_SOFT" ] || _want=$ORIG_SOFT
+                [ "$_want" -ge $((F + SPARE)) ] || _want=$((F + SPARE))
+                if [ "$_want" != "$CUR" ] && [ -z "$DEG" ]; then
+                    if setsoft "$TPID" "$_want" "$HARD"; then
+                        if [ "$_want" -lt "$CUR" ]; then _t_tighten=$NOW; else _t_relax=$NOW; fi
+                        CUR=$_want
+                        undegrade
+                    fi
+                fi
+                if [ "$_prs" = yes ]; then STATE=pressure
+                elif [ "$NOW" -lt "$_settle_until" ]; then STATE=settling
+                elif [ "$CUR" -lt "$_target" ]; then STATE=recovering
+                else STATE=limited; fi
+                # GC 效果评估 只在窗口结束后用新测得的内存比较 调用失败不在此评估
+                if [ "$_gc_wait" -ne 0 ] && [ "$NOW" -ge "$_gc_wait" ]; then
+                    if [ $((_gc_pre - UK)) -lt 1024 ]; then
+                        _gc_cd=$((_gc_cd * 2))
+                        [ "$_gc_cd" -le "$GC_CD_MAX" ] || _gc_cd=$GC_CD_MAX
+                        log "GC 无效 释放 $((_gc_pre - UK))KiB 冷却 ${_gc_cd}cs"
+                        LAST_EVENT=gc-ineffective
+                    else
+                        _gc_cd=$GC_CD0
+                        log "GC 有效 释放 $((_gc_pre - UK))KiB"
+                        LAST_EVENT=gc-effective
+                    fi
+                    _gc_wait=0
+                fi
+                # 连接峰值与空闲时间
+                if [ "$F" -ge "$PEAKF" ] || [ $((NOW - _peakT)) -ge "$W_PEAK" ]; then PEAKF=$F; _peakT=$NOW; fi
+                if [ "$F" -le $((_F0 + SPARE)) ]; then :; else _idle_since=$NOW; fi
+                # GC 触发 连接回落 内存残差大 冷却已过 目标可达 不依据余量比例
+                RESID=$((UK - (_U0 + _cfd * (F - _F0))))
+                _gmin=$((LK * G_MIN_PCT / 100))
+                [ "$_gmin" -ge "$G_MIN_KB" ] || _gmin=$G_MIN_KB
+                if [ "$GCS" != off ] && [ "$_gc_wait" -eq 0 ] && [ "$_prs" = no ] && [ "$RESID" -gt "$_gmin" ] && [ $((F * 2)) -le "$PEAKF" ] && [ $((NOW - _t_gc)) -ge "$_gc_cd" ]; then
+                    _gc_pre=$UK
+                    _t_gc=$NOW
+                    if printf 'GET /debug/gc HTTP/1.0\r\n\r\n' | "$NCBIN" -w 2 127.0.0.1 "$DBGPORT" > /dev/null 2>&1; then
+                        _gc_wait=$((NOW + W_POSTGC))
+                        _settle_until=$_gc_wait
+                        _t_tighten=$NOW
+                        _gcfails=0
+                        GCS=available
+                        log "GC 已调用 残差 ${RESID}KiB 连接 $F 峰值 $PEAKF"
+                        LAST_EVENT=gc-called
+                    else
+                        _gcfails=$((_gcfails + 1))
+                        _gc_cd=$((_gc_cd * 2))
+                        [ "$_gc_cd" -le "$GC_CD_MAX" ] || _gc_cd=$GC_CD_MAX
+                        [ "$_gcfails" -lt "$GC_FAILS_MAX" ] || GCS=unavailable
+                        log "GC 调用失败 次数 $_gcfails 冷却 ${_gc_cd}cs"
+                        LAST_EVENT=gc-failed
+                    fi
+                fi
+                # 空闲足够久且 GC 已无能为力 (关闭 不可用 或刚做过一次) 才把当前内存作为新的空载基线
+                if [ $((NOW - _idle_since)) -ge "$T_REBASE" ] && [ "$UK" -gt "$_U0" ] && [ $((UK - _U0)) -gt "$_gmin" ] && { [ "$GCS" != available ] || [ $((NOW - _t_gc)) -lt "$T_REBASE" ]; }; then
+                    log "重设空载基线 $_U0 -> ${UK}KiB"
+                    _U0=$UK
+                    _idle_since=$NOW
+                    LAST_EVENT=rebaseline
+                fi
+            fi
+        fi
+        if [ $((NOW - UWR)) -ge 100 ] || [ "$STATE" != "${_laststate:-}" ] || [ "$DEG" != "${_lastdeg:-}" ]; then
+            _laststate=$STATE
+            _lastdeg=$DEG
+            write_state
+        fi
+        [ -z "${APM_RL_ONCE:-}" ] || return 0
+        read -r -t "$_tick" -u 3 _ 2>/dev/null
+    done
+}
+
+case ${1:-} in
+    run)
+        rm -f "$RUN/tick.fifo"
+        mkfifo "$RUN/tick.fifo" 2>/dev/null || { log "无法创建 tick 管道"; exit 1; }
+        exec 3<>"$RUN/tick.fifo"
+        cmd_run ;;
+    release) cmd_release ;;
+    status) cmd_status ;;
+    *) echo "用法 $0 run|release|status" >&2; exit 2 ;;
+esac
