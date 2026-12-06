@@ -251,6 +251,17 @@ sh "$DAEMON" release
 assert_eq "重建后 release 恢复到真正的原值而不是 hard" 2097151 "$(getsoft)"
 setlim 2097151 2097152
 
+# ---- 上一个控制器被强杀遗留了低 soft 新控制器没有原始记录 不把遗留值当原值 ----
+stop_daemon
+rm -f "$RUN/state" "$RUN/orig"
+setlim 300 2097152
+start_daemon
+waitkv control effective 3
+assert_eq "遗留低 soft 时原始值按 hard 记录" 2097152 "$(sget orig_soft)"
+stop_daemon
+assert_eq "停止后恢复到 hard 而不是遗留的低值" 2097152 "$(getsoft)"
+setlim 2097151 2097152
+
 # ---- 目标进程重启 (starttime 变化) 重新记录原值并重新起步 ----
 rm -f "$RUN/state" "$RUN/orig"
 start_daemon

@@ -13,7 +13,7 @@
 #   RLIMIT 不是内存硬保护 已建立连接 Go 堆垃圾 协程栈的增长它管不住
 #   周期采样抓不到毫秒级峰值
 # 子命令  run (常驻)  release (恢复原始 soft)  status (显示状态文件)
-# 测试用环境变量  APM_SYSROOT APM_RL_PROC APM_RL_CGROOT APM_RL_RUN APM_RL_LOG APM_RL_SVCPID APM_RL_PRLIMIT APM_RL_ONCE=1
+# 测试用环境变量  APM_RL_COMM APM_SYSROOT APM_RL_PROC APM_RL_CGROOT APM_RL_RUN APM_RL_LOG APM_RL_SVCPID APM_RL_PRLIMIT APM_RL_ONCE=1
 # 参数默认值见下 可由 /etc/conf.d/apm-rlctl 里的 export APM_RL_<名字>=值 覆盖 (时间单位厘秒 内存单位 KiB)
 set -u
 
@@ -25,6 +25,7 @@ LOGF=${APM_RL_LOG:-$R/var/log/apm-rlctl.log}
 SVCPID=${APM_RL_SVCPID:-$R/run/sing-box.pid}
 UPTIME=${APM_RL_UPTIME:-$PROC/uptime}
 PRLIMIT=${APM_RL_PRLIMIT:-prlimit}
+TARGET_COMM=${APM_RL_COMM:-sing-box}     # 目标进程名 (仅测试用 例如以 gcompat 运行的 glibc 构建进程名是装载器)
 NCBIN=${APM_RL_NC:-nc}
 
 GC=${APM_RL_GC:-off}                    # auto 才会调用 /debug/gc
@@ -108,7 +109,7 @@ find_target() {
     read -r _c _ < "$PROC/$_sup/task/$_sup/children" 2>/dev/null
     [ -n "$_c" ] || return 1
     read -r _comm < "$PROC/$_c/comm" 2>/dev/null || return 1
-    [ "$_comm" = sing-box ] || return 1
+    [ "$_comm" = "$TARGET_COMM" ] || return 1
     _st=$(cat "$PROC/$_c/stat" 2>/dev/null) || return 1
     # shellcheck disable=SC2086
     set -- ${_st##*) }
@@ -310,7 +311,7 @@ cmd_run() {
     _settle_until=0
     _prs=no
     _initw=no
-    case $GC:$DBGPORT in auto:[0-9]*) GCS=available ;; *) GCS=off ;; esac
+    case $GC:$DBGPORT in auto:[0-9]*) GCS=pending ;; *) GCS=off ;; esac
     trap 'now_cs; log "SIGTERM 恢复限制后退出"; restore; write_state; exit 0' TERM INT HUP
     now_cs
     log "启动 R_MIN=${R_MIN_KB}KiB R_PCT=$R_PCT gc=$GCS"
@@ -333,7 +334,14 @@ cmd_run() {
                 if read_limits "$TPID"; then
                     if load_orig && [ "$ORIG_KEY" = "$TKEY" ]; then :
                     else
-                        printf '%s %s %s\n' "$TKEY" "$SOFT" "$HARD" > "$RUN/orig.tmp" 2>/dev/null && mv -f -- "$RUN/orig.tmp" "$RUN/orig"
+                        # 没有对应的原始记录 (首次接管 或记录被删) 且 soft 明显低于 hard 时 多半是上一个控制器被强杀后遗留的限制
+                        # 不把它当作原始值记录 (否则永远恢复不回去) 按 hard 记录 新进程的默认 soft 接近 hard
+                        _o=$SOFT
+                        if [ "$SOFT" -lt $((HARD - 1)) ] 2>/dev/null; then
+                            _o=$HARD
+                            log "没有原始记录且 soft=$SOFT 明显低于 hard=$HARD 疑似遗留的限制 原始值按 hard 记录"
+                        fi
+                        printf '%s %s %s\n' "$TKEY" "$_o" "$HARD" > "$RUN/orig.tmp" 2>/dev/null && mv -f -- "$RUN/orig.tmp" "$RUN/orig"
                         load_orig
                     fi
                     ORIG_MEM="$ORIG_KEY $ORIG_SOFT $ORIG_HARD"

@@ -1850,6 +1850,16 @@ pon|开启低内存保护（先显示具体变更，确认后才修改系统参�
             _items="$_items
 rec|恢复被中断的模式切换（清理专属改动，回到尚未选择）"
         fi
+        if [ "$(resource_mode)" = dynamic ]; then
+            if [ "$(resource_control_engine)" = active ]; then
+                _items="$_items
+cobs|关闭主动连接准入控制（停止控制器并恢复原始限制，回到观察）
+crel|手动解除当前连接限制（控制器仍在运行时会按压力重新接管）"
+            else
+                _items="$_items
+cact|启用主动连接准入控制（可能限制新连接，先显示说明，确认后才启用）"
+            fi
+        fi
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
@@ -1869,6 +1879,21 @@ rec|恢复被中断的模式切换（清理专属改动，回到尚未选择）"
                 fi
                 ;;
             poff) _tui_need_root || continue; _tui_clear; _tui_header "关闭系统级保护"; _tui_do resource_protect_disable; _tui_page ;;
+            cact)
+                _tui_need_root || continue
+                _tui_clear
+                _tui_header "启用主动连接准入控制"
+                _tui_do resource_control_notice
+                printf '%s\n\n' "$TUI_OUT"
+                # 只有用户在这里明确确认才会启用 自动选择 升级 重启都不会走到这里
+                if tui_confirm "确认启用主动连接准入控制？"; then
+                    _tui_do resource_control active --yes
+                    printf '%s\n' "$TUI_OUT"
+                    _tui_page
+                fi
+                ;;
+            cobs) _tui_need_root || continue; _tui_clear; _tui_header "关闭主动连接准入控制"; _tui_do resource_control observe; printf '%s\n' "$TUI_OUT"; _tui_page ;;
+            crel) _tui_need_root || continue; _tui_clear; _tui_header "手动解除连接限制"; _tui_do resource_release; printf '%s\n' "$TUI_OUT"; _tui_page ;;
         esac
         [ "${TUI_EOF:-0}" != 1 ] || return 0
     done

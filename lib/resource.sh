@@ -767,6 +767,14 @@ resource_release() {
     printf '已把 sing-box 的文件描述符软限制恢复为原始值 (控制器如仍在运行 会按当前压力重新收紧 要彻底关闭请执行 proxy-manager resource control observe)\n'
 }
 
+# 启用主动连接准入控制前必须让用户看到的说明 (命令行与 TUI 共用)
+resource_control_notice() {
+    printf '主动连接准入控制说明：\n'
+    printf '  控制器会按内存预算调整 sing-box 的文件描述符软限制 达到预算上限后新连接会排队直至超时 这是为了避免内存耗尽被杀\n'
+    printf '  已建立的连接不受影响 不会杀连接 不会重启 sing-box 不会修改 hard 限制 随时可用 proxy-manager resource control observe 关闭并恢复\n'
+    printf '  需要 prlimit (Alpine 包 util-linux-misc) APM 不会静默安装 没有权限或缺少依赖时保持观察模式\n'
+}
+
 resource_control() {
     local _sub _yes _a _gc _port
     _sub=${1:-status}
@@ -795,10 +803,7 @@ resource_control() {
                 printf '主动控制已启用\n'
                 return 0
             fi
-            printf '主动连接准入控制说明：\n'
-            printf '  控制器会按内存预算调整 sing-box 的文件描述符软限制 达到预算上限后新连接会排队直至超时 这是为了避免内存耗尽被杀\n'
-            printf '  已建立的连接不受影响 不会杀连接 不会重启 sing-box 不会修改 hard 限制 随时可用 proxy-manager resource control observe 关闭并恢复\n'
-            printf '  需要 prlimit (Alpine 包 util-linux-misc) APM 不会静默安装 没有权限或缺少依赖时保持观察模式\n'
+            resource_control_notice
             if [ "$_yes" != yes ]; then
                 if [ ! -t 0 ] || [ ! -t 1 ]; then
                     apm_err "需要明确确认 非交互环境请加 --yes (没有修改任何设置)"
