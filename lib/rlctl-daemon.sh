@@ -41,7 +41,8 @@ GROW_KB=${APM_RL_GROW_KB:-1024}         # 一个观察窗口内增加超过它�
 W_GROW=${APM_RL_W_GROW:-100}            # 增长观察窗口 (厘秒)
 W_EVENT=${APM_RL_W_EVENT:-500}          # memory.events 的 max 增量视为压力的窗口
 P_EVENT=${APM_RL_P_EVENT:-85}           # 占用低于它时 max 增量只是页缓存回收 不算压力 (百分比)
-FILE_KEEP_KB=${APM_RL_FILE_KEEP_KB:-12288} # 记在本 cgroup 的代码页 (file_mapped) 按它封顶计入占用 挤掉它会反复缺页直至 OOM
+FILE_KEEP_KB=${APM_RL_FILE_KEEP_KB:-0} # 代码页记在本 cgroup 时固定预留的内存 0 表示按上限取 96 MiB 及以下 16 MiB 以上 12 MiB
+FILE_SEEN_KB=${APM_RL_FILE_SEEN_KB:-2048} # file_mapped 超过它才认为代码页记在本 cgroup
 W_STABLE=${APM_RL_W_STABLE:-300}        # 收紧 压力 GC 之后允许放宽前的最小稳定窗口
 W_CALM=${APM_RL_W_CALM:-1000}           # 压力条件消失持续多久才退出压力保护
 W_POSTGC=${APM_RL_W_POSTGC:-200}        # GC 之后禁止放宽的窗口 (回弹在 0.5 到 1 秒内 放宽另有步长与 cap_fd 限制)
@@ -65,7 +66,7 @@ TIGHT_MIN=16                            # 收紧幅度小于它不写 避免频�
 
 # 取数值参数 非数字回到默认 避免坏配置让控制器算错
 _num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
-for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT P_EVENT FILE_KEEP_KB W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
+for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT P_EVENT FILE_KEEP_KB FILE_SEEN_KB W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
     eval "_v=\$$_n"
     _num "$_v" || { eval "$_n=1"; TUNING_BAD=yes; }
 done
@@ -434,11 +435,14 @@ cmd_run() {
             else
                 _unknown_since=0
                 case $DEG in no-memory-data|no-cgroup) undegrade ;; esac
-                # 代码页工作集 空闲时实测并向上锁定 缺页风暴时 file_mapped 会变小 不能据此放宽
-                if [ "$F" -le $((_F0 + 2 * SPARE)) ] || [ "$RESV" -eq 0 ]; then
-                    _c=$FMK
-                    [ "$_c" -le "$FILE_KEEP_KB" ] || _c=$FILE_KEEP_KB
-                    [ "$_c" -le "$RESV" ] || RESV=$_c
+                # 代码页工作集 一旦看到代码页记在本 cgroup 就固定预留 之后不因 file_mapped 变小 (缺页风暴) 而撤销
+                # 取固定值而不是实测值 连接同时断开时积压队列被瞬间接入 内存尖峰快于采样 只能提前留出余量
+                if [ "$RESV" -eq 0 ] && [ "$FMK" -ge "$FILE_SEEN_KB" ]; then
+                    RESV=$FILE_KEEP_KB
+                    if [ "$RESV" -eq 0 ]; then
+                        if [ $((CGL / 1024)) -le 98304 ]; then RESV=16384; else RESV=12288; fi
+                    fi
+                    log "代码页记在本 cgroup file_mapped=${FMK}KiB 预留 ${RESV}KiB"
                 fi
                 UK=$((UK + RESV))
                 LK=$((CGL / 1024))

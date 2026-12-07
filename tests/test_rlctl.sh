@@ -353,7 +353,7 @@ printf 'file_mapped %s\n' $((40 * MIB)) >> "$CG/x/memory.stat"
 start_daemon
 waitkv control effective 3
 sleep 0.3
-assert_eq "代码页预留封顶 12 MiB" 12288 "$(sget resv_kib)"
+assert_eq "128 MiB 档代码页固定预留 12 MiB" 12288 "$(sget resv_kib)"
 CAPB=$(sget cap_fd)
 [ "$CAPB" -lt "$CAPA" ] && t_pass "计入代码页后 cap_fd 变小 ($CAPA -> $CAPB)" || t_fail "代码页没有计入预算" "$CAPA $CAPB"
 assert_eq "used_kib 仍是不可回收内存本身" $((31 * 1024)) "$(sget used_kib)"
@@ -361,6 +361,15 @@ setfd 600; setmem 40; printf 'file_mapped 0\n' >> "$CG/x/memory.stat"
 sleep 0.3
 assert_eq "负载中 file_mapped 变小 预留保持" 12288 "$(sget resv_kib)"
 stop_daemon
+rm -f "$RUN/state" "$RUN/orig"
+setlim 2097151 2097152; setfd 30; setmem 29; printf 'file_mapped %s\n' $((6 * MIB)) >> "$CG/x/memory.stat"
+echo $((64 * MIB)) > "$CG/x/memory.max"
+start_daemon
+waitkv control effective 3
+sleep 0.3
+assert_eq "64 MiB 档实测偏小时仍固定预留 16 MiB" 16384 "$(sget resv_kib)"
+stop_daemon
+echo "$LIM" > "$CG/x/memory.max"
 
 # ---- 日志超限时原地清空 (控制器用户没有 /var/log 的写权限 不能改名) ----
 rm -f "$RUN/state" "$RUN/orig"
