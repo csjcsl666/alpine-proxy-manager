@@ -190,8 +190,9 @@ rm -f "$RUN/state" "$RUN/orig"
 setlim 2097151 2097152; setfd 30; setmem 29
 start_daemon
 waitkv control effective 3
-sleep 0.3
-LOW=$(getsoft)
+# 起步后按步长放宽到上限 等它不再变化再取基准 否则慢环境下会取到中间值
+LOW=; _i=0
+while [ "$_i" -lt 40 ]; do sleep 0.3; _s=$(getsoft); [ "$_s" != "$LOW" ] || break; LOW=$_s; _i=$((_i + 1)); done
 [ "$LOW" -lt 2097151 ] || t_fail "前置条件: soft 应已被收紧" "$LOW"
 mv "$CG/x/memory.stat" "$CG/x/memory.stat.off"
 waitkv state unknown 2
