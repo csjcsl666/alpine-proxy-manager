@@ -1,4 +1,5 @@
 # shellcheck shell=sh
+# shellcheck disable=SC2015  # 断言写成 条件 && t_pass || t_fail 这两个函数总是返回成功
 # 动态资源管理控制器 (lib/rlctl-daemon.sh) 的行为测试 用假的 /proc cgroup prlimit 与 nc 驱动真实的守护脚本
 # 覆盖 起步保守 逐步放宽并受 cap_fd 约束 压力收紧与迟滞 GC 不直接换成连接额度 GC 失败退避 权限与依赖降级 数据缺失释放
 # 守护被杀后的对账 记录丢失 SIGTERM 恢复 手动 release 目标进程重启
@@ -71,7 +72,7 @@ sget() { # 状态文件整体写入 偶尔读到截断的内容 重读到以 end
 # 等待状态文件里 键=值 最多 N 秒
 waitkv() { _k=$1; _v=$2; _n=$(($3 * 20)); while [ "$_n" -gt 0 ]; do [ "$(sget "$_k")" = "$_v" ] && return 0; sleep 0.05; _n=$((_n - 1)); done; return 1; }
 # 等待 getsoft 满足 表达式 (test 参数)
-waitsoft() { _n=$(($1 * 20)); shift; while [ "$_n" -gt 0 ]; do _s=$(getsoft); [ "$_s" -"$1" "$2" ] 2>/dev/null && return 0; sleep 0.05; _n=$((_n - 1)); done; return 1; }
+waitsoft() { _n=$(($1 * 20)); shift; while [ "$_n" -gt 0 ]; do _s=$(getsoft); test "$_s" "-$1" "$2" 2>/dev/null && return 0; sleep 0.05; _n=$((_n - 1)); done; return 1; }
 
 export APM_RL_PROC="$PROC" APM_RL_CGROOT="$CG" APM_RL_RUN="$RUN" APM_RL_LOG="$LOG" APM_RL_SVCPID="$D/svc.pid"
 export APM_RL_UPTIME=/proc/uptime APM_RL_PRLIMIT="$D/bin/prlimit" APM_RL_NC="$D/bin/nc"

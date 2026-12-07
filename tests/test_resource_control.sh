@@ -259,7 +259,8 @@ _res_set mode=dynamic gc=auto dbg_port=23456
 EX1=$(_sb_experimental "")
 assert_contains "开启时含回环监听" "$EX1" '"listen": "127.0.0.1:23456"'
 assert_fail "不含 0.0.0.0" sh -c "printf '%s' '$EX1' | /usr/bin/grep -q '0.0.0.0'"
-printf '{%s}' "${EX1#,}" | python3 -c 'import sys,json; json.load(sys.stdin)' && t_pass "合并输出是合法 JSON" || t_fail "合并输出不是合法 JSON"
+printf '{%s}' "${EX1#,}" | python3 -c 'import sys,json; json.load(sys.stdin)'
+assert_eq "合并输出是合法 JSON" 0 "$?"
 _res_set gc=off dbg_port=
 
 
@@ -299,6 +300,7 @@ assert_eq "卸载 sing-box: 引擎回到 observe" observe "$(resource_control_en
 # ======== 真实适配函数: 从未接管过就不动任何限制 ========
 ( . "$T_ROOT/lib/resource_singbox.sh"
   new_s noctl >/dev/null 2>&1
+  # shellcheck disable=SC2329  # 由 disable 间接调用 (断言它没有被调用)
   resource_adapter_singbox_dynamic_release() { echo release >> "$T_TMP/noctl.log"; }
   : > "$T_TMP/noctl.log"
   resource_adapter_singbox_dynamic_disable >/dev/null 2>&1

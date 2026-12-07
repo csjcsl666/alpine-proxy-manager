@@ -300,7 +300,7 @@ cmd_release() {
 }
 
 cmd_status() {
-    [ -r "$RUN/state" ] && cat "$RUN/state" || { echo "control=none"; return 1; }
+    if [ -r "$RUN/state" ]; then cat "$RUN/state"; else echo "control=none"; return 1; fi
 }
 
 # ---- 主循环 ----
@@ -621,6 +621,7 @@ cmd_run() {
             write_state
         fi
         [ -z "${APM_RL_ONCE:-}" ] || return 0
+        # shellcheck disable=SC3045  # BusyBox ash 支持 read -t 与 -u 用它睡眠不派生进程
         read -r -t "$_tick" -u 3 _ 2>/dev/null
     done
 }
