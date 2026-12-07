@@ -334,8 +334,32 @@ sleep 0.5
 for _ev in 120 140 160 180 200; do setload 100 0 $_ev; sleep 0.1; done
 assert_ne "不可回收内存很低时 max 事件持续增长 不进入 pressure" pressure "$(sget state)"
 [ "$(getsoft)" -ge 200 ] && t_pass "此时仍在正常放行连接 (soft=$(getsoft))" || t_fail "连接额度被页缓存回收压低" "$(getsoft)"
-for _ev in 220 240 260; do setload 400 55 $_ev; sleep 0.1; done
+for _ev in 220 240 260; do setload 400 60 $_ev; sleep 0.1; done
 waitkv state pressure 3 && t_pass "不可回收内存偏高时 max 事件仍进入 pressure" || t_fail "高水位下 max 事件没有触发保护" "$(sget state)"
+stop_daemon
+
+# ---- 代码页记在本 cgroup 时计入占用 (只封顶到上限 缺页时不因 file_mapped 变小而放宽) ----
+rm -f "$RUN/state" "$RUN/orig"
+setlim 2097151 2097152; setfd 30; setmem 29
+start_daemon
+waitkv control effective 3
+sleep 0.3
+CAPA=$(sget cap_fd)
+assert_eq "没有代码页记账时预留为 0" 0 "$(sget resv_kib)"
+stop_daemon
+rm -f "$RUN/state" "$RUN/orig"
+setlim 2097151 2097152
+printf 'file_mapped %s\n' $((40 * MIB)) >> "$CG/x/memory.stat"
+start_daemon
+waitkv control effective 3
+sleep 0.3
+assert_eq "代码页预留封顶 12 MiB" 12288 "$(sget resv_kib)"
+CAPB=$(sget cap_fd)
+[ "$CAPB" -lt "$CAPA" ] && t_pass "计入代码页后 cap_fd 变小 ($CAPA -> $CAPB)" || t_fail "代码页没有计入预算" "$CAPA $CAPB"
+assert_eq "used_kib 仍是不可回收内存本身" $((31 * 1024)) "$(sget used_kib)"
+setfd 600; setmem 40; printf 'file_mapped 0\n' >> "$CG/x/memory.stat"
+sleep 0.3
+assert_eq "负载中 file_mapped 变小 预留保持" 12288 "$(sget resv_kib)"
 stop_daemon
 
 # ---- 日志超限时原地清空 (控制器用户没有 /var/log 的写权限 不能改名) ----

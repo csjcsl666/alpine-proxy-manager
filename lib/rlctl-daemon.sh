@@ -40,10 +40,11 @@ P_CRIT=${APM_RL_P_CRIT:-95}             # 使用率达到它无论是否增长�
 GROW_KB=${APM_RL_GROW_KB:-1024}         # 一个观察窗口内增加超过它算增长
 W_GROW=${APM_RL_W_GROW:-100}            # 增长观察窗口 (厘秒)
 W_EVENT=${APM_RL_W_EVENT:-500}          # memory.events 的 max 增量视为压力的窗口
-P_EVENT=${APM_RL_P_EVENT:-75}           # 不可回收内存低于它时 max 增量只是页缓存回收 不算压力 (百分比)
+P_EVENT=${APM_RL_P_EVENT:-85}           # 占用低于它时 max 增量只是页缓存回收 不算压力 (百分比)
+FILE_KEEP_KB=${APM_RL_FILE_KEEP_KB:-12288} # 记在本 cgroup 的代码页 (file_mapped) 按它封顶计入占用 挤掉它会反复缺页直至 OOM
 W_STABLE=${APM_RL_W_STABLE:-300}        # 收紧 压力 GC 之后允许放宽前的最小稳定窗口
 W_CALM=${APM_RL_W_CALM:-1000}           # 压力条件消失持续多久才退出压力保护
-W_POSTGC=${APM_RL_W_POSTGC:-1000}       # GC 之后禁止放宽的窗口
+W_POSTGC=${APM_RL_W_POSTGC:-200}        # GC 之后禁止放宽的窗口 (回弹在 0.5 到 1 秒内 放宽另有步长与 cap_fd 限制)
 RELAX_INT=${APM_RL_RELAX_INT:-100}      # 两次放宽之间的最小间隔
 STEP_MIN=${APM_RL_STEP_MIN:-32}         # 每次放宽的最小 FD 数
 STEP_PCT=${APM_RL_STEP_PCT:-10}         # 每次放宽占 cap_fd 的比例
@@ -64,7 +65,7 @@ TIGHT_MIN=16                            # 收紧幅度小于它不写 避免频�
 
 # 取数值参数 非数字回到默认 避免坏配置让控制器算错
 _num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
-for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT P_EVENT W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
+for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT P_EVENT FILE_KEEP_KB W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
     eval "_v=\$$_n"
     _num "$_v" || { eval "$_n=1"; TUNING_BAD=yes; }
 done
@@ -225,22 +226,26 @@ find_cgroup() { # 从目标进程所在 cgroup 向上 取数值上限最小的�
 }
 
 UK=
+FMK=0
+RESV=0
 MAXEV=
-mem_read() { # 设置 UK (anon+kernel+sock KiB) MAXEV 失败返回非零
-    local _k _v _a _b _s _L
+mem_read() { # 设置 UK (anon+kernel+sock KiB) FMK (file_mapped KiB) MAXEV 失败返回非零
+    local _k _v _a _b _s _m _L
     UK=
     MAXEV=
     [ -n "$CGDIR" ] || return 1
     read -r _L < "$CGDIR/memory.max" 2>/dev/null || return 1
     _num "$_L" || return 1
     CGL=$_L
-    _a=; _b=; _s=
+    _a=; _b=; _s=; _m=
     while read -r _k _v; do
-        case $_k in anon) _a=$_v ;; kernel) _b=$_v ;; sock) _s=$_v ;; esac
-        [ -z "$_a" ] || [ -z "$_b" ] || [ -z "$_s" ] || break
+        case $_k in anon) _a=$_v ;; kernel) _b=$_v ;; sock) _s=$_v ;; file_mapped) _m=$_v ;; esac
+        [ -z "$_a" ] || [ -z "$_b" ] || [ -z "$_s" ] || [ -z "$_m" ] || break
     done < "$CGDIR/memory.stat" 2>/dev/null
     _num "$_a" && _num "$_b" && _num "$_s" || return 1
     UK=$(( (_a + _b + _s) / 1024 ))
+    _num "$_m" || _m=0
+    FMK=$((_m / 1024))
     while read -r _k _v; do
         [ "$_k" = max ] && { MAXEV=$_v; break; }
     done < "$CGDIR/memory.events" 2>/dev/null
@@ -278,8 +283,8 @@ write_state() {
     local _ctl
     if [ -n "$DEG" ]; then _ctl="degraded:$DEG"; else _ctl=$CONTROL; fi
     # 一次写完整内容 以 end=1 结尾 读取方遇到缺失 end 的内容重读
-    printf 'schema=1\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\npid=%s\nkey=%s\nlast_event=%s\nts_up=%s\ntuning=%s\nresid_kib=%s\npeak_fds=%s\nu0_kib=%s\ncfd_kib=%s\nend=1\n' \
-        "$_ctl" "$STATE" "$GCS" "${CUR:-0}" "${ORIG_SOFT:-0}" "$F" "$CAPF" "${UK:-0}" "$LK" "${TPID:-0}" "${TKEY:-none}" "$LAST_EVENT" "$NOW" "${TUNING_BAD:+ignored}" "$RESID" "$PEAKF" "${U0V:-0}" "${CFDV:-0}" > "$RUN/state" 2>/dev/null
+    printf 'schema=1\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\npid=%s\nkey=%s\nlast_event=%s\nts_up=%s\ntuning=%s\nresid_kib=%s\npeak_fds=%s\nu0_kib=%s\ncfd_kib=%s\nresv_kib=%s\nend=1\n' \
+        "$_ctl" "$STATE" "$GCS" "${CUR:-0}" "${ORIG_SOFT:-0}" "$F" "$CAPF" "$((${UK:-$RESV} - RESV))" "$LK" "${TPID:-0}" "${TKEY:-none}" "$LAST_EVENT" "$NOW" "${TUNING_BAD:+ignored}" "$RESID" "$PEAKF" "${U0V:-0}" "${CFDV:-0}" "$RESV" > "$RUN/state" 2>/dev/null
     UWR=$NOW
 }
 
@@ -375,6 +380,7 @@ cmd_run() {
                 _cfd=$CFD_FLOOR_KB
                 _U0=0
                 _Ub=0
+                RESV=0
                 _unknown_since=0
                 _idle_since=$NOW
                 PEAKF=0
@@ -428,6 +434,13 @@ cmd_run() {
             else
                 _unknown_since=0
                 case $DEG in no-memory-data|no-cgroup) undegrade ;; esac
+                # 代码页工作集 空闲时实测并向上锁定 缺页风暴时 file_mapped 会变小 不能据此放宽
+                if [ "$F" -le $((_F0 + 2 * SPARE)) ] || [ "$RESV" -eq 0 ]; then
+                    _c=$FMK
+                    [ "$_c" -le "$FILE_KEEP_KB" ] || _c=$FILE_KEEP_KB
+                    [ "$_c" -le "$RESV" ] || RESV=$_c
+                fi
+                UK=$((UK + RESV))
                 LK=$((CGL / 1024))
                 _Rk=$((LK * R_PCT / 100))
                 [ "$_Rk" -ge "$R_MIN_KB" ] || _Rk=$R_MIN_KB
