@@ -2960,6 +2960,7 @@ singbox_uninstall() {
     if command -v resource_adapter_singbox_dynamic_disable >/dev/null 2>&1; then
         resource_adapter_singbox_dynamic_disable || apm_warn "主动控制器没有完全移除 请执行 proxy-manager resource recover"
         [ "$(resource_control_engine)" != active ] || _res_set control_engine=observe control_confirmed= || apm_warn "没有能把主动控制记录改回观察"
+        [ "$(resource_gc_mode)" != auto ] || _res_set gc=off dbg_port= || apm_warn "没有能清除 GC 辅助记录"
     fi
     sbh_remove
     _snell_run rc-update del sing-box default >/dev/null 2>&1

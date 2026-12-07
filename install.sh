@@ -641,6 +641,18 @@ remove_resource_controller() {
     say "已停止并移除动态资源管理的主动控制器 (重新安装后需要再次确认才会启用)"
 }
 
+# GC 辅助在 sing-box 配置里写了无认证的回环调试监听 管理工具删除后没有人能再移除它 必须在删除前清掉
+remove_debug_listen() {
+    local _conf
+    _conf=$SYSROOT/etc/alpine-proxy-manager/resource.conf
+    [ -f "$_conf" ] && grep -q '^gc=auto$' "$_conf" || return 0
+    if [ -x "$LIB/current/bin/proxy-manager" ] && "$LIB/current/bin/proxy-manager" resource gc disable >/dev/null 2>&1; then
+        say "已从 sing-box 配置移除 GC 辅助的调试监听 (正在运行的 sing-box 重启后关闭该监听)"
+    else
+        err "没有能移除 sing-box 配置里的调试监听 请删除配置中的 experimental.debug 并重启 sing-box"
+    fi
+}
+
 do_uninstall() {
     local _t _found
     _found=0
@@ -649,6 +661,7 @@ do_uninstall() {
 
     case $LIB in */alpine-proxy-manager) ;; *) die "不安全的安装目录: $LIB" ;; esac
     remove_resource_controller
+    remove_debug_listen
 
     if [ -L "$LINK" ]; then
         if link_is_ours; then

@@ -372,6 +372,20 @@ assert_eq "64 MiB 档实测偏小时仍固定预留 16 MiB" 16384 "$(sget resv_k
 stop_daemon
 echo "$LIM" > "$CG/x/memory.max"
 
+# ---- FD 数超过 cap_fd 时 soft 不能压到 FD 数以下 ----
+rm -f "$RUN/state" "$RUN/orig"
+setlim 2097151 2097152; setfd 600; setmem 42; printf 'file_mapped %s\n' $((8 * MIB)) >> "$CG/x/memory.stat"
+echo $((64 * MIB)) > "$CG/x/memory.max"
+start_daemon
+waitkv control effective 3
+sleep 0.5
+C=$(sget cap_fd); S=$(getsoft)
+[ "$C" -lt 600 ] && t_pass "场景成立 cap_fd ($C) 低于当前 FD 数 600" || t_fail "场景不成立" "$C"
+[ "$S" -ge 600 ] && t_pass "soft ($S) 不低于当前 FD 数" || t_fail "soft 被压到 FD 数以下" "$S"
+[ "$S" -le 632 ] && t_pass "soft 也没有明显超出 FD 数加备用" || t_fail "soft 过高" "$S"
+stop_daemon
+echo "$LIM" > "$CG/x/memory.max"
+
 # ---- 日志超限时原地清空 (控制器用户没有 /var/log 的写权限 不能改名) ----
 rm -f "$RUN/state" "$RUN/orig"
 dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\0' x > "$LOG"

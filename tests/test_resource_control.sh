@@ -307,4 +307,18 @@ assert_eq "卸载 sing-box: 引擎回到 observe" observe "$(resource_control_en
   [ ! -s "$T_TMP/noctl.log" ] )
 assert_eq "没有控制器服务与原始记录时 disable 不执行 release" 0 "$?"
 
+# ======== 卸载 APM 时移除调试监听 (安装器函数) ========
+# shellcheck disable=SC2030,SC2031,SC2329  # 子 shell 内替换 say err 并读取测试目录 函数由 eval 出来的安装器代码间接调用
+( eval "$(sed -n '/^remove_debug_listen() {/,/^}/p' "$T_ROOT/install.sh")"
+  say() { :; }; err() { echo err >> "$T_TMP/rdl.log"; }
+  SYSROOT=$T_TMP/rdl; LIB=$T_TMP/rdl/lib
+  mkdir -p "$SYSROOT/etc/alpine-proxy-manager" "$LIB/current/bin"
+  printf '#!/bin/sh\necho "$*" >> "%s"\n' "$T_TMP/rdl.log" > "$LIB/current/bin/proxy-manager"; chmod +x "$LIB/current/bin/proxy-manager"
+  : > "$T_TMP/rdl.log"
+  echo gc=off > "$SYSROOT/etc/alpine-proxy-manager/resource.conf"; remove_debug_listen
+  [ ! -s "$T_TMP/rdl.log" ] || exit 1
+  echo gc=auto > "$SYSROOT/etc/alpine-proxy-manager/resource.conf"; remove_debug_listen
+  [ "$(cat "$T_TMP/rdl.log")" = "resource gc disable" ] )
+assert_eq "卸载 APM 时仅在 GC 开启时调用 resource gc disable" 0 "$?"
+
 t_done

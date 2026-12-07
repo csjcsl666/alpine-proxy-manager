@@ -45,7 +45,7 @@ FILE_KEEP_KB=${APM_RL_FILE_KEEP_KB:-0} # 代码页记在本 cgroup 时固定预�
 FILE_SEEN_KB=${APM_RL_FILE_SEEN_KB:-2048} # file_mapped 超过它才认为代码页记在本 cgroup
 W_STABLE=${APM_RL_W_STABLE:-300}        # 收紧 压力 GC 之后允许放宽前的最小稳定窗口
 W_CALM=${APM_RL_W_CALM:-1000}           # 压力条件消失持续多久才退出压力保护
-W_POSTGC=${APM_RL_W_POSTGC:-200}        # GC 之后禁止放宽的窗口 (回弹在 0.5 到 1 秒内 放宽另有步长与 cap_fd 限制)
+W_POSTGC=${APM_RL_W_POSTGC:-200}        # GC 之后禁止放宽的窗口 (回弹在 0.5 到 1 秒内 GC 同时记为一次收紧 所以实际按 W_STABLE 即 3 秒放宽)
 RELAX_INT=${APM_RL_RELAX_INT:-100}      # 两次放宽之间的最小间隔
 STEP_MIN=${APM_RL_STEP_MIN:-32}         # 每次放宽的最小 FD 数
 STEP_PCT=${APM_RL_STEP_PCT:-10}         # 每次放宽占 cap_fd 的比例
@@ -308,7 +308,7 @@ cmd_status() {
 CUR=0
 cmd_run() {
     local _tick _lastkey _L _lastprobe _prevF _c _F0 _U0 _cfd _Rk _Ls _inst _um _target _step _want _cap
-    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe _t_gcprobe _floor _Ub
+    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe _t_gcprobe _floor _hold _Ub
     _tick=$SLOW
     _lastkey=
     _lastprobe=0
@@ -475,9 +475,12 @@ cmd_run() {
                 # 预算上限 (慢变量) 与瞬时守卫
                 if [ "$_Ls" -gt "$_U0" ]; then CAPF=$((_F0 + (_Ls - _U0) / _cfd)); else CAPF=$((_F0 + SPARE + INIT_FDS)); fi
                 if [ "$_Ls" -gt "$UK" ]; then _inst=$((F + (_Ls - UK) / _cfd)); else _inst=$F; fi
-                # 备用 FD 下限 跟随当前 FD 数 但不超过 cap_fd 加备用 否则 FD 数一旦到达上限 下限会逐 tick 把 soft 顶过 cap_fd
+                # 备用 FD 下限 跟随当前 FD 数 超过 cap_fd 加备用后冻结在当前 soft 否则会逐 tick 把 soft 顶过 cap_fd
+                # 冻结而不是压到 cap_fd 加备用 FD 数已经超过上限时把 soft 压到它以下会让 sing-box 连 DNS 与出站拨号都打不开
+                _hold=$((CAPF + SPARE))
+                [ "$CUR" -le "$_hold" ] || _hold=$CUR
                 _floor=$((F + SPARE))
-                [ "$_floor" -le $((CAPF + SPARE)) ] || _floor=$((CAPF + SPARE))
+                [ "$_floor" -le "$_hold" ] || _floor=$_hold
                 _target=$CAPF
                 [ "$_inst" -ge "$_target" ] || _target=$_inst
                 [ "$_target" -ge "$_floor" ] || _target=$_floor

@@ -522,7 +522,9 @@ resource_apply_mode() {
     fi
     if [ "$_new" != off ]; then
         if ! _res_setup "$_new" observe; then
-            _res_set mode=unset decided_by=none init_done= first_detect=done protection=unset switching= || :
+            _had_gc=$(resource_gc_mode)
+            _res_set mode=unset decided_by=none init_done= first_detect=done protection=unset switching= gc=off dbg_port= || :
+            [ "$_had_gc" != auto ] || _res_drop_debug_listen
             _res_log switch-failed "to=$_new"
             if [ "$_cur" = dynamic ] || [ "$_cur" = fixed ]; then
                 apm_err "新模式应用失败 旧模式已安全停止并恢复 当前没有运行任何资源管理模式 请重新选择"
