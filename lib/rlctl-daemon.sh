@@ -30,7 +30,7 @@ NCBIN=${APM_RL_NC:-nc}
 
 GC=${APM_RL_GC:-off}                    # auto 才会调用 /debug/gc
 DBGPORT=${APM_RL_DBGPORT:-}             # 回环调试监听端口 没有则 GC 不可用
-R_MIN_KB=${APM_RL_R_MIN_KB:-6144}       # 安全预留下限
+R_MIN_KB=${APM_RL_R_MIN_KB:-0}          # 安全预留下限 0 表示按上限取 96 MiB 及以下 14 MiB 以上 6 MiB
 R_PCT=${APM_RL_R_PCT:-7}               # 安全预留占上限的比例
 CFD_FLOOR_KB=${APM_RL_CFD_FLOOR_KB:-60} # 每个 FD 的内存成本下限 (实测每连接约 111 KiB 含 2 个 FD)
 SPARE=${APM_RL_SPARE:-16}               # 永远保留给 sing-box 内部使用的备用 FD
@@ -308,7 +308,7 @@ cmd_status() {
 CUR=0
 cmd_run() {
     local _tick _lastkey _L _lastprobe _prevF _c _F0 _U0 _cfd _Rk _Ls _inst _um _target _step _want _cap
-    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe _t_gcprobe _floor _hold _Ub
+    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _rmin _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe _t_gcprobe _floor _hold _Ub
     _tick=$SLOW
     _lastkey=
     _lastprobe=0
@@ -447,7 +447,11 @@ cmd_run() {
                 UK=$((UK + RESV))
                 LK=$((CGL / 1024))
                 _Rk=$((LK * R_PCT / 100))
-                [ "$_Rk" -ge "$R_MIN_KB" ] || _Rk=$R_MIN_KB
+                _rmin=$R_MIN_KB
+                if [ "$_rmin" -eq 0 ]; then
+                    if [ "$LK" -le 98304 ]; then _rmin=14336; else _rmin=6144; fi
+                fi
+                [ "$_Rk" -ge "$_rmin" ] || _Rk=$_rmin
                 _Ls=$((LK - _Rk))
                 # 每 FD 成本在线估计 用本轮负载相对最近一次空闲时内存的累计平均 (连接足够多时才估计 且不低于下限) 连接数下降时不更新
                 # 不能相对空载基线 U0 计算 上一轮负载的堆残留会被算到本轮少量连接头上 使 cap_fd 长期塌缩

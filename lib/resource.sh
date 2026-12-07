@@ -716,7 +716,7 @@ _res_uptime_cs() {
 # 稳定契约 key=value 每行一个 键只增不改 未知键调用方忽略 (TUI 与后续需求只读这里 不解析日志)
 # control 取值 off observe effective degraded:<原因> stale   state 取值 none init limited pressure recovering settling unknown
 resource_status_kv() {
-    local _mode _eng _ctl _st _kv _line _k _v _hb _now _gc _soft _orig _fds _cap _used _lim _ev _tier
+    local _mode _eng _ctl _st _kv _line _k _v _hb _now _gc _soft _orig _fds _cap _used _lim _ev _tier _env
     env_probe_memory
     resource_scan_cores
     _mode=$(resource_mode)
@@ -726,6 +726,7 @@ resource_status_kv() {
     _st=none
     _gc=off
     _soft=; _orig=; _fds=; _cap=; _used=; _lim=; _hb=; _ev=
+    _env=$(_res_first_adapter env_state 2>/dev/null) || _env=
     if [ "$_mode" = dynamic ]; then
         _ctl=observe
         if [ "$_eng" = active ]; then
@@ -755,8 +756,8 @@ resource_status_kv() {
     if [ "$_ctl" = off ] || [ "$_ctl" = observe ]; then
         if _res_first_adapter dynamic_running >/dev/null 2>&1; then _ctl='degraded:unexpected-controller'; fi
     fi
-    printf 'schema=1\nmode=%s\ncontrol_engine=%s\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\nheartbeat_age_s=%s\nlast_event=%s\ntier=%s\n' \
-        "$_mode" "$([ "$_mode" = dynamic ] && printf '%s' "$_eng")" "$_ctl" "$_st" "$_gc" "$_soft" "$_orig" "$_fds" "$_cap" "$_used" "$_lim" "$_hb" "$_ev" "$_tier"
+    printf 'schema=1\nmode=%s\ncontrol_engine=%s\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\nheartbeat_age_s=%s\nlast_event=%s\ntier=%s\ncore_env=%s\n' \
+        "$_mode" "$([ "$_mode" = dynamic ] && printf '%s' "$_eng")" "$_ctl" "$_st" "$_gc" "$_soft" "$_orig" "$_fds" "$_cap" "$_used" "$_lim" "$_hb" "$_ev" "$_tier" "${_env:-none}"
 }
 
 _res_control_text() { # 人类可读的主动控制行
@@ -766,7 +767,8 @@ _res_control_text() { # 人类可读的主动控制行
     case $_ctl in
         off) printf '无' ;;
         observe) printf '观察模式 (只观察与记录 不限制连接) 需要主动准入控制请执行 proxy-manager resource control active' ;;
-        effective) printf '已生效 (状态 %s) 通过调整 sing-box 的文件描述符软限制限制新连接 已建立的连接不受影响' "$_st" ;;
+        effective) printf '已生效 (状态 %s) 通过调整 sing-box 的文件描述符软限制限制新连接 已建立的连接不受影响' "$_st"
+            [ "$(resource_status_kv | sed -n 's/^core_env=//p')" != pending ] || printf ' ! 内存回收参数要重启 sing-box 后才生效' ;;
         stale) printf '! 控制器没有更新状态 限制可能仍在 请检查服务 或执行 proxy-manager resource release 解除限制' ;;
         degraded:*) printf '! 降级 (%s) 主动控制没有真正生效 不提供保护 查看 proxy-manager resource control status' "${_ctl#degraded:}" ;;
         *) printf '%s' "$_ctl" ;;
@@ -793,6 +795,8 @@ resource_control_notice() {
     printf '主动连接准入控制说明：\n'
     printf '  控制器会按内存预算调整 sing-box 的文件描述符软限制 达到预算上限后新连接会排队直至超时 这是为了避免内存耗尽被杀\n'
     printf '  已建立的连接不受影响 不会杀连接 不会重启 sing-box 不会修改 hard 限制 随时可用 proxy-manager resource control observe 关闭并恢复\n'
+    printf '  同时为 sing-box 写入两个运行参数 (GODEBUG=disablethp=1 与 GOGC=50) 降低内存占用 下次启动生效 APM 不会重启它 关闭时移除\n'
+    printf '  它不能保证永不内存耗尽 请在方便时重启 sing-box 使参数生效 未重启时保护效果明显较弱\n'
     printf '  需要 prlimit (Alpine 包 util-linux-misc) APM 不会静默安装 没有权限或缺少依赖时保持观察模式\n'
 }
 

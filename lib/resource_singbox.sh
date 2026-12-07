@@ -111,6 +111,100 @@ resource_adapter_singbox_fixed_state() {
     fi
 }
 
+# ---- 动态主动控制的 Core 运行参数 (V110-001) ----
+# 只在用户确认启用主动控制后写入 /etc/conf.d/sing-box 的独立标记块 关闭 切换模式 卸载时移除
+#   GODEBUG=disablethp=1  Go 堆不使用透明大页 只影响 sing-box 进程 不改系统 THP 设置
+#   GOGC=50               堆增长到存活量的 1.5 倍即回收 按比例工作 空闲时不会空转
+# 下次 sing-box 启动才生效 APM 不重启它 管理员在块外已设置的同名变量不覆盖
+RSB_ENV_BEGIN='# apm-resource-env begin (managed by Alpine Proxy Manager, do not edit)'
+RSB_ENV_END='# apm-resource-env end'
+RSB_ENV_GODEBUG='export GODEBUG=disablethp=1'
+RSB_ENV_GOGC='export GOGC=50'
+
+_rsb_env_outside() { # 文件  输出标记块以外的内容
+    awk -v b="$RSB_ENV_BEGIN" -v e="$RSB_ENV_END" '$0 == b { skip = 1; next } skip && $0 == e { skip = 0; next } !skip { print }' "$1"
+}
+_rsb_env_inside() { awk -v b="$RSB_ENV_BEGIN" -v e="$RSB_ENV_END" '$0 == b { inb = 1; next } $0 == e { inb = 0; next } inb { print }' "$1"; }
+
+# 用 $2 的内容替换文件 内容只剩空白时删除文件
+_rsb_env_commit() { # 目标 候选
+    if grep -q '[^[:space:]]' "$2"; then
+        chmod 644 "$2"
+        mv -f -- "$2" "$1" || { rm -f -- "$2"; return 1; }
+    else
+        rm -f -- "$2" "$1"
+    fi
+}
+
+# 块完整 (有结束标记) 且块内只有 APM 自己会写的行时才允许改写
+_rsb_env_block_ours() { # 文件
+    grep -qxF "$RSB_ENV_END" "$1" || return 1
+    ! _rsb_env_inside "$1" | grep -vxF -e "$RSB_ENV_GODEBUG" -e "$RSB_ENV_GOGC" | grep -q .
+}
+
+resource_adapter_singbox_env_apply() {
+    local _f _c _lines _skip _v _want _old
+    _f=$(_rsb_confd)
+    if [ -f "$_f" ] && grep -qxF "$RSB_ENV_BEGIN" "$_f" && ! _rsb_env_block_ours "$_f"; then
+        apm_warn "${_f#"${APM_SYSROOT:-}"} 里 APM 的运行参数块已被修改 保持原样"
+        return 0
+    fi
+    _lines=
+    _skip=
+    for _want in "$RSB_ENV_GODEBUG" "$RSB_ENV_GOGC"; do
+        _v=${_want#export }
+        _v=${_v%%=*}
+        if [ -f "$_f" ] && _rsb_env_outside "$_f" | grep -v '^[[:space:]]*#' | grep -qw "$_v"; then
+            _skip="$_skip $_v"
+        else
+            _lines="$_lines$_want
+"
+        fi
+    done
+    [ -z "$_skip" ] || printf '管理员已设置%s APM 不覆盖\n' "$_skip"
+    mkdir -p -- "$(dirname "$_f")" || return 1
+    _c=$(txn_new_candidate "$_f") || return 1
+    {
+        [ ! -f "$_f" ] || _rsb_env_outside "$_f"
+        [ -z "$_lines" ] || printf '%s\n%s%s\n' "$RSB_ENV_BEGIN" "$_lines" "$RSB_ENV_END"
+    } > "$_c" || { rm -f -- "$_c"; return 1; }
+    _old=
+    [ ! -f "$_f" ] || _old=$(cat "$_f")
+    if [ "$_old" = "$(cat "$_c")" ]; then rm -f -- "$_c"; return 0; fi
+    _rsb_env_commit "$_f" "$_c" || return 1
+    [ -z "$_lines" ] || printf '已写入 sing-box 运行参数 (Go 内存回收) 下次启动 sing-box 时生效 APM 不会自动重启 请在合适的时候执行 proxy-manager sing-box restart\n'
+}
+
+resource_adapter_singbox_env_remove() {
+    local _f _c
+    _f=$(_rsb_confd)
+    [ -f "$_f" ] && grep -qxF "$RSB_ENV_BEGIN" "$_f" || return 0
+    if ! _rsb_env_block_ours "$_f"; then
+        apm_warn "${_f#"${APM_SYSROOT:-}"} 里 APM 的运行参数块已被修改 没有移除 请管理员自行处理"
+        return 0
+    fi
+    _c=$(txn_new_candidate "$_f") || return 1
+    _rsb_env_outside "$_f" > "$_c" || { rm -f -- "$_c"; return 1; }
+    _rsb_env_commit "$_f" "$_c" || return 1
+    printf '已移除 APM 写入的 sing-box 运行参数 (正在运行的 sing-box 下次启动后恢复默认)\n'
+}
+
+# none 没有写入  applied 运行中的 sing-box 已带上  pending 已写入但要重启后生效  unknown 读不到进程环境
+resource_adapter_singbox_env_state() {
+    local _f _env _l
+    _f=$(_rsb_confd)
+    { [ -f "$_f" ] && grep -qxF "$RSB_ENV_BEGIN" "$_f"; } || { printf 'none'; return 0; }
+    core_discover singbox
+    if [ -z "${CF_PID:-}" ] || ! _env=$(tr '\0' '\n' < "$(env_path "/proc/$CF_PID/environ")" 2>/dev/null) || [ -z "$_env" ]; then
+        printf 'unknown'
+        return 0
+    fi
+    for _l in $(_rsb_env_inside "$_f" | sed 's/^export //'); do
+        printf '%s\n' "$_env" | grep -qxF "$_l" || { printf 'pending'; return 0; }
+    done
+    printf 'applied'
+}
+
 # ---- 动态模式的主动控制适配 (V110-001) ----
 # 控制器 lib/rlctl-daemon.sh 以 sing-box 用户运行的 OpenRC 服务 apm-rlctl 只改目标进程的 RLIMIT_NOFILE soft 不改 hard 不改 Core 配置 不重启 Core
 # 接口 (公共层按函数名发现)
@@ -239,12 +333,18 @@ resource_adapter_singbox_dynamic_enable() {
         sleep 1
         _i=$((_i + 1))
     done
+    resource_adapter_singbox_env_apply || {
+        apm_err "sing-box 运行参数没有能写入 主动控制没有启用"
+        resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
+        return 1
+    }
     return 0
 }
 
 resource_adapter_singbox_dynamic_disable() {
     local _rc
     _rc=0
+    resource_adapter_singbox_env_remove || apm_warn "sing-box 运行参数没有能移除 请检查 /etc/conf.d/sing-box"
     # 从未安装过控制器 (观察模式 静态 关闭) 时什么都不做 不改任何进程的限制 也不创建日志
     _rsb_rl_ours || [ -f "$(env_path "$RSB_RL_RUN/orig")" ] || return 0
     if _rsb_rl_ours; then

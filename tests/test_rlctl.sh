@@ -410,4 +410,20 @@ stop_daemon
 rm -rf "$PROC/$SB/net"
 
 assert_eq "守护脚本语法正确" 0 "$(sh -n "$DAEMON" && echo 0 || echo 1)"
+# ---- 安全预留按档位取值 96 MiB 及以下 14 MiB (V3 实测) 以上 6 MiB 可用参数覆盖 ----
+capfor() { # limit_MiB
+    stop_daemon; rm -f "$RUN/orig" "$RUN/state"
+    echo $(($1 * MIB)) > "$CG/x/memory.max"
+    setstart $((9000 + $1)); setlim 2097151 2097152; setfd 30; setmem 29
+    start_daemon; waitkv limit_kib $(($1 * 1024)) 5; CAPV=$(sget cap_fd)
+}
+# cap_fd = 30 + (上限 - 预留 - 空载 31 MiB) / 60 KiB
+capfor 64; assert_eq "64 MiB 档预留 14 MiB" $((30 + (65536 - 14336 - 31744) / 60)) "$CAPV"
+capfor 128; assert_eq "128 MiB 档预留按 7 percent" $((30 + (131072 - 131072 * 7 / 100 - 31744) / 60)) "$CAPV"
+export APM_RL_R_MIN_KB=6144
+capfor 64; assert_eq "管理员参数覆盖预留" $((30 + (65536 - 6144 - 31744) / 60)) "$CAPV"
+unset APM_RL_R_MIN_KB
+stop_daemon
+echo "$LIM" > "$CG/x/memory.max"
+
 t_done

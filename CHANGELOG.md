@@ -7,7 +7,9 @@
 - 新增 resource status --kv 稳定契约 resource control resource release resource gc 与 TUI 资源页最小入口
 - GC 辅助默认关闭 启用只写只绑定回环的调试监听 不自动重启
 - resource.conf 升级为 schema 3 旧版本读取忽略新键 缺少 control_engine 一律视为观察
-- 已知 128 MiB 档沙盒实测服务量约 700 到 760 条 低于暂定目标 800 条 详见技术文档
+- 启用主动控制时同时为 sing-box 写入 GODEBUG=disablethp=1 与 GOGC=50 (/etc/conf.d/sing-box 独立标记块) 下次启动生效 不自动重启 关闭 切换模式 卸载时移除 管理员已设置的同名变量不覆盖 status --kv 新增 core_env (none applied pending unknown)
+- 控制器安全预留按档位取值 96 MiB 及以下 14 MiB 以上沿用 6 MiB 与 7 percent 较大者
+- 容量与稳定性数据全部来自受限 cgroup 沙盒 不是支持的连接数 不保证永不内存耗尽 已知 64 MiB 档约 6 倍过载下大批连接同时断开时仍可能内存耗尽
 - 未发布 未打 tag
 - 技术文档提交 b772ab7 (software-dev-notes alpine-proxy-manager) 含实现与测试报告 沙盒 A1 到 A9 与 hk-yd 实机证据 部分判据未达标 见报告第 3 节与第 7 节
 

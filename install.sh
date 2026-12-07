@@ -641,6 +641,23 @@ remove_resource_controller() {
     say "已停止并移除动态资源管理的主动控制器 (重新安装后需要再次确认才会启用)"
 }
 
+# 主动控制为 sing-box 写入的运行参数块 (lib/resource_singbox.sh) 只移除内容仍是 APM 原样的完整块
+remove_core_env() {
+    local _f _b _e _t
+    _f=$SYSROOT/etc/conf.d/sing-box
+    _b='# apm-resource-env begin (managed by Alpine Proxy Manager, do not edit)'
+    _e='# apm-resource-env end'
+    [ -f "$_f" ] && grep -qxF "$_b" "$_f" || return 0
+    if ! grep -qxF "$_e" "$_f" || awk -v b="$_b" -v e="$_e" '$0 == b { i = 1; next } $0 == e { i = 0 } i && $0 != "export GODEBUG=disablethp=1" && $0 != "export GOGC=50" { bad = 1 } END { exit bad ? 0 : 1 }' "$_f"; then
+        err "$_f 里 APM 的运行参数块已被修改 没有移除"
+        return 0
+    fi
+    _t=$_f.apm-tmp.$$
+    awk -v b="$_b" -v e="$_e" '$0 == b { s = 1; next } s && $0 == e { s = 0; next } !s { print }' "$_f" > "$_t" || { rm -f -- "$_t"; return 0; }
+    if grep -q '[^[:space:]]' "$_t"; then chmod 644 "$_t"; mv -f -- "$_t" "$_f"; else rm -f -- "$_t" "$_f"; fi
+    say "已移除 APM 写入的 sing-box 运行参数"
+}
+
 # GC 辅助在 sing-box 配置里写了无认证的回环调试监听 管理工具删除后没有人能再移除它 必须在删除前清掉
 remove_debug_listen() {
     local _conf
@@ -661,6 +678,7 @@ do_uninstall() {
 
     case $LIB in */alpine-proxy-manager) ;; *) die "不安全的安装目录: $LIB" ;; esac
     remove_resource_controller
+    remove_core_env
     remove_debug_listen
 
     if [ -L "$LINK" ]; then
