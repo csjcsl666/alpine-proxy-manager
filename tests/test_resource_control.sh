@@ -88,7 +88,7 @@ resource_adapter_singbox_dynamic_release() { echo "release" >> "$RLDIR/log"; }
 resource_adapter_singbox_dynamic_running() { [ -f "$RLDIR/running" ]; }
 resource_adapter_singbox_dynamic_kv() { [ -f "$RLDIR/state" ] && cat "$RLDIR/state"; }
 resource_adapter_singbox_config_refresh() { echo "refresh" >> "$RLDIR/log"; }
-rlcount() { _c=$(/usr/bin/grep -c "^$1" "$RLDIR/log" 2>/dev/null); printf '%s' "${_c:-0}"; }
+rlcount() { _c=$(command grep -c "^$1" "$RLDIR/log" 2>/dev/null); printf '%s' "${_c:-0}"; }
 kvs() { resource_status_kv | sed -n "s/^$1=//p"; }
 APM_RESOURCE_AUTO=1
 upt() { printf '%s 0.00\n' "$1" > "$A/proc/uptime"; }
@@ -132,7 +132,7 @@ assert_contains "告知已建立连接不受影响" "$OUT" "已建立的连接�
 assert_contains "告知 prlimit 依赖" "$OUT" "util-linux-misc"
 assert_eq "确认后引擎 active" active "$(resource_control_engine)"
 assert_eq "确认后安装了控制器" 1 "$(rlcount enable)"
-assert_neq "确认日期已记录" "" "$(kv_get "$(CONF)" control_confirmed)"
+assert_ok "确认日期已记录" test -n "$(kv_get "$(CONF)" control_confirmed)"
 assert_eq "kv control=effective" effective "$(kvs control)"
 assert_eq "kv state=limited" limited "$(kvs state)"
 assert_eq "kv 模式" dynamic "$(kvs mode)"
@@ -258,9 +258,13 @@ assert_eq "GC 关闭时 experimental 合并输出为空" "" "$EX0"
 _res_set mode=dynamic gc=auto dbg_port=23456
 EX1=$(_sb_experimental "")
 assert_contains "开启时含回环监听" "$EX1" '"listen": "127.0.0.1:23456"'
-assert_fail "不含 0.0.0.0" sh -c "printf '%s' '$EX1' | /usr/bin/grep -q '0.0.0.0'"
-printf '{%s}' "${EX1#,}" | python3 -c 'import sys,json; json.load(sys.stdin)'
-assert_eq "合并输出是合法 JSON" 0 "$?"
+assert_fail "不含 0.0.0.0" sh -c "printf '%s' '$EX1' | grep -q '0.0.0.0'"
+if command -v python3 >/dev/null 2>&1; then
+    printf '{%s}' "${EX1#,}" | python3 -c 'import sys,json; json.load(sys.stdin)'
+    assert_eq "合并输出是合法 JSON" 0 "$?"
+else
+    t_skip "没有 python3 跳过 JSON 语法校验"
+fi
 _res_set gc=off dbg_port=
 
 

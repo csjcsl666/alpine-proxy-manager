@@ -105,7 +105,7 @@ S=$(getsoft)
 assert_eq "平稳时状态为 limited" limited "$(sget state)"
 HARDNOW=$(while read -r _a _b _c _s _h _r; do [ "$_a$_b$_c" = Maxopenfiles ] && echo "$_h"; done < "$PROC/$SB/limits")
 assert_eq "hard 没有被修改" 2097152 "$HARDNOW"
-if /usr/bin/grep -q -- '--nofile=[0-9]*:2097152' "$D/prlimit.calls"; then t_pass "prlimit 调用保持 hard 不变"; else t_fail "prlimit 调用修改了 hard"; fi
+if command grep -q -- '--nofile=[0-9]*:2097152' "$D/prlimit.calls"; then t_pass "prlimit 调用保持 hard 不变"; else t_fail "prlimit 调用修改了 hard"; fi
 
 # ---- 压力保护 迟滞 解除 ----
 setload 400 65 5
@@ -162,7 +162,7 @@ sleep 0.5
 CT=$(sget control)
 case $CT in degraded:no-permission*) t_pass "无权限时 control=$CT" ;; *) t_fail "无权限没有降级" "$CT" ;; esac
 assert_eq "无权限时 soft 没有被改动" 2097151 "$(getsoft)"
-/usr/bin/grep -q "降级 control=degraded:no-permission" "$LOG" && t_pass "降级写入日志" || t_fail "降级没有写日志"
+command grep -q "降级 control=degraded:no-permission" "$LOG" && t_pass "降级写入日志" || t_fail "降级没有写日志"
 rm -f "$D/prlimit_fail"
 waitkv control effective 1 || true
 stop_daemon
@@ -210,7 +210,7 @@ STUCK=$(getsoft)
 [ "$STUCK" -lt 2097151 ] && t_pass "确认卡低现象存在 ($STUCK) 由重启对账或 release 解除" || t_fail "前置条件" "$STUCK"
 start_daemon
 sleep 0.5
-/usr/bin/grep -q "恢复 pid=$SB soft $STUCK -> 2097151" "$LOG" && t_pass "重启后先把遗留限制恢复到原值再重新接管" || t_fail "重启对账没有恢复" "$(tail -n 5 "$LOG")"
+command grep -q "恢复 pid=$SB soft $STUCK -> 2097151" "$LOG" && t_pass "重启后先把遗留限制恢复到原值再重新接管" || t_fail "重启对账没有恢复" "$(tail -n 5 "$LOG")"
 stop_daemon
 
 # ---- SIGTERM 退出时恢复原值 ----

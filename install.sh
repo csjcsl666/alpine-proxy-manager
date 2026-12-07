@@ -661,7 +661,7 @@ remove_core_env() {
     fi
     [ ! -L "$_f" ] || _f=$(readlink -f -- "$_f") || return 0
     _t=$_f.apm-tmp.$$
-    cp -p -- "$_f" "$_t" && awk -v b="$_b" -v e="$_e" '$0 == b { s = 1; next } s && $0 == e { s = 0; next } !s { print }' "$_f" > "$_t" || { rm -f -- "$_t"; return 0; }
+    if ! { cp -p -- "$_f" "$_t" && awk -v b="$_b" -v e="$_e" '$0 == b { s = 1; next } s && $0 == e { s = 0; next } !s { print }' "$_f" > "$_t"; }; then rm -f -- "$_t"; return 0; fi
     if [ -f "$SYSROOT/var/lib/alpine-proxy-manager/resource-singbox.envnew" ] && ! grep -q '[^[:space:]]' "$_t"; then
         rm -f -- "$_t" "$_f" "$SYSROOT/var/lib/alpine-proxy-manager/resource-singbox.envnew"
     else

@@ -121,7 +121,8 @@ assert_contains "升级输出提示短命令" "$OUT" "短命令: apm"
 assert_eq "升级没有改动任何数据" "$D0" "$(data_sum)"
 assert_eq "升级之后只有一个 release" 1 "$(ls "$LIBD/releases" | wc -l | tr -d ' ')"
 assert_eq "升级之后 apm 仍然可用" "$("$LINKP" --version)" "$("$APMP" --version)"
-assert_eq "安装器不涉及服务操作" 0 "$(grep -c -E 'rc-service|rc-update|openrc-run|restart' "$INSTALLER" | tr -d ' ')"
+# 唯一例外是卸载或降级时移除主动控制器 (V110-001) 它自己的服务必须停掉
+assert_eq "安装器除移除主动控制器外不涉及服务操作" 0 "$(sed '/^remove_resource_controller() {/,/^}/d' "$INSTALLER" | grep -v '^[[:space:]]*#' | grep -E 'rc-service|rc-update|openrc-run|restart' | grep -c -v -E '^[[:space:]]*(say|err) ' | tr -d ' ')"
 # 同一 Build 且 apm 缺失: 已是最新, 同时补上
 rm -f "$APMP"
 run_install
