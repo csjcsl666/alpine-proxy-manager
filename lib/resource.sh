@@ -516,14 +516,14 @@ resource_apply_mode() {
         if ! _res_teardown "$_cur"; then
             _res_set switching= || :
             _res_log switch-abort "teardown $_cur failed"
-            apm_err "无法安全停止并恢复旧模式 ($(resource_mode_label "$_cur")) 保持旧模式 没有应用新模式"
+            apm_err "无法安全停止并恢复旧模式 ($(resource_mode_label "$_cur")) 保持旧模式 没有应用新模式 旧模式可能已部分拆除 请用 proxy-manager resource status 核对"
             return 1
         fi
     fi
     if [ "$_new" != off ]; then
         if ! _res_setup "$_new" observe; then
             _had_gc=$(resource_gc_mode)
-            _res_set mode=unset decided_by=none init_done= first_detect=done protection=unset switching= gc=off dbg_port= || :
+            _res_set mode=unset decided_by=none init_done= first_detect=done protection=unset switching= control_engine= control_confirmed= gc=off dbg_port= || :
             [ "$_had_gc" != auto ] || _res_drop_debug_listen
             _res_log switch-failed "to=$_new"
             if [ "$_cur" = dynamic ] || [ "$_cur" = fixed ]; then
@@ -881,14 +881,14 @@ resource_gc() {
             printf 'GC 辅助会在 sing-box 配置里启用调试监听 127.0.0.1:%s (只绑定回环 没有认证 包含 pprof 性能剖析与 GC 触发 本机任何用户都可访问) 需要重新加载或重启 sing-box 后才生效 APM 不会自动重启正在工作的代理服务\n' "$_p"
             _res_set gc=auto "dbg_port=$_p" || return 1
             _res_each_adapter config_refresh || { _res_set gc=off dbg_port= ; apm_err "配置没有写入 GC 辅助没有启用"; return 1; }
-            if [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_enable auto "$_p" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
+            if [ "$(resource_mode)" = dynamic ] && [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_enable auto "$_p" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
             _res_log gc "enable port=$_p"
             printf '已写入配置 请在合适的时候执行 proxy-manager sing-box restart 使调试监听生效 在此之前 GC 辅助显示不可用\n' ;;
         disable)
             _snell_need_root || return 4
             _res_set gc=off dbg_port= || return 1
             _res_each_adapter config_refresh || apm_warn "配置没有更新 请检查"
-            if [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_enable off "" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
+            if [ "$(resource_mode)" = dynamic ] && [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_enable off "" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
             _res_log gc "disable"
             printf 'GC 辅助已关闭 调试监听会在 sing-box 下次重新加载或重启后移除 APM 不会自动重启\n' ;;
         *) apm_err "用法: resource gc [status | enable | disable]"; return 2 ;;

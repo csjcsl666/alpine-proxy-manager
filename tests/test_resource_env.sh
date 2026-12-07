@@ -48,6 +48,34 @@ printf '# GOGC 的说明\n' > "$F"
 resource_adapter_singbox_env_apply >/dev/null
 assert_contains "注释不算管理员设置" "$(cat "$F")" "export GOGC=50"
 
+# 权限 属主 符号链接 与原本就空的文件
+fresh
+printf 'export TOKEN=x\n' > "$F"
+chmod 600 "$F"
+resource_adapter_singbox_env_apply >/dev/null
+assert_eq "写入后保持 0600" 600 "$(stat -c %a "$F")"
+resource_adapter_singbox_env_remove >/dev/null
+assert_eq "移除后保持 0600" 600 "$(stat -c %a "$F")"
+fresh
+printf 'keep=1\n' > "$A/real"
+ln -s "$A/real" "$F"
+resource_adapter_singbox_env_apply >/dev/null
+assert_ok "符号链接保持为链接" test -L "$F"
+assert_contains "改写的是链接指向的文件" "$(cat "$A/real")" "disablethp=1"
+fresh
+: > "$F"
+resource_adapter_singbox_env_apply >/dev/null
+resource_adapter_singbox_env_remove >/dev/null
+assert_ok "原本就有的空文件保留" test -f "$F"
+fresh
+printf '%s\nexport GOGC=50\n\n%s\nkeep=1\n' "$RSB_ENV_BEGIN" "$RSB_ENV_END" > "$F"
+SYSROOT=$A
+say() { :; }
+err() { :; }
+eval "$(sed -n '/^remove_core_env() {/,/^}/p' "$T_ROOT/install.sh")"
+remove_core_env
+assert_eq "卸载脚本与产品一致 空行不算改动" "keep=1" "$(cat "$F")"
+
 # 与静态模式的块互不影响
 fresh
 printf '%s\nexport GOMEMLIMIT=40MiB\n%s\n' "$RSB_BEGIN" "$RSB_END" > "$F"

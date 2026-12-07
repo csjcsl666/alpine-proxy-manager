@@ -297,6 +297,23 @@ assert_ok "卸载 sing-box: 调用了控制器移除" test "$(rlcount disable)" 
 assert_fail "卸载 sing-box: 控制器不再运行" resource_adapter_singbox_dynamic_running
 assert_eq "卸载 sing-box: 引擎回到 observe" observe "$(resource_control_engine)"
 
+# ======== 切换失败不得残留授权: 之后的 GC 开关不能装上控制器 ========
+ready swfail 64
+rlreset
+resource_apply_mode dynamic >/dev/null 2>&1
+resource_control active --yes >/dev/null 2>&1
+assert_eq "切换失败用例: 起点为 active" active "$(resource_control_engine)"
+mkdir -p "$(dirname "$(CONFD)")"
+printf 'export GOMEMLIMIT=40MiB\n' > "$(CONFD)"
+assert_fail "管理员已设 GOMEMLIMIT 时切到静态失败" resource_apply_mode fixed --yes
+assert_not_contains "失败后不残留主动授权" "$(cat "$(CONF)")" "control_engine=active"
+: > "$RLDIR/log"
+resource_gc disable >/dev/null 2>&1
+assert_eq "失败后 gc disable 不启动控制器" 0 "$(rlcount enable)"
+_res_set control_engine=active
+resource_gc disable >/dev/null 2>&1
+assert_eq "非动态模式下即使记录残留也不启动控制器" 0 "$(rlcount enable)"
+
 # ======== 真实适配函数: 从未接管过就不动任何限制 ========
 ( . "$T_ROOT/lib/resource_singbox.sh"
   new_s noctl >/dev/null 2>&1

@@ -68,7 +68,9 @@ TIGHT_MIN=16                            # 收紧幅度小于它不写 避免频�
 _num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
 for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT P_EVENT FILE_KEEP_KB FILE_SEEN_KB W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
     eval "_v=\$$_n"
-    _num "$_v" || { eval "$_n=1"; TUNING_BAD=yes; }
+    _num "$_v" && continue
+    TUNING_BAD=yes
+    case $_n in R_MIN_KB|FILE_KEEP_KB) eval "$_n=0" ;; *) eval "$_n=1" ;; esac
 done
 # 采样周期允许小数 非法值回到默认
 for _n in FAST MID SLOW; do
@@ -449,7 +451,8 @@ cmd_run() {
                 _Rk=$((LK * R_PCT / 100))
                 _rmin=$R_MIN_KB
                 if [ "$_rmin" -eq 0 ]; then
-                    if [ "$LK" -le 98304 ]; then _rmin=14336; else _rmin=6144; fi
+                    # 代码页记在本 cgroup 时已经另有固定预留 不再叠加小档位的加量
+                    if [ "$LK" -le 98304 ] && [ "$RESV" -eq 0 ]; then _rmin=14336; else _rmin=6144; fi
                 fi
                 [ "$_Rk" -ge "$_rmin" ] || _Rk=$_rmin
                 _Ls=$((LK - _Rk))
@@ -477,7 +480,9 @@ cmd_run() {
                 U0V=$_U0
                 CFDV=$_cfd
                 # 预算上限 (慢变量) 与瞬时守卫
-                if [ "$_Ls" -gt "$_U0" ]; then CAPF=$((_F0 + (_Ls - _U0) / _cfd)); else CAPF=$((_F0 + SPARE + INIT_FDS)); fi
+                if [ "$_Ls" -gt "$_U0" ]; then CAPF=$((_F0 + (_Ls - _U0) / _cfd)); else CAPF=0; fi
+                # 预算很紧时也保留起步量 上限随预算单调 不会比预算耗尽时更小
+                [ "$CAPF" -ge $((_F0 + SPARE + INIT_FDS)) ] || CAPF=$((_F0 + SPARE + INIT_FDS))
                 if [ "$_Ls" -gt "$UK" ]; then _inst=$((F + (_Ls - UK) / _cfd)); else _inst=$F; fi
                 # 备用 FD 下限 跟随当前 FD 数 超过 cap_fd 加备用后冻结在当前 soft 否则会逐 tick 把 soft 顶过 cap_fd
                 # 冻结而不是压到 cap_fd 加备用 FD 数已经超过上限时把 soft 压到它以下会让 sing-box 连 DNS 与出站拨号都打不开

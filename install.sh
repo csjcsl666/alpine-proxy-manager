@@ -575,6 +575,13 @@ do_install() {
     done
     mv -- "$STAGING/release" "$LIB/releases/$_id" || { rollback "$_id"; die "无法写入 $LIB/releases"; }
 
+    # 换到不含主动控制器的版本 (降级) 前先清理它的服务 运行参数与调试监听 之后的版本不认识它们
+    if [ -f "$LIB/current/lib/rlctl-daemon.sh" ] && [ ! -f "$LIB/releases/$_id/lib/rlctl-daemon.sh" ]; then
+        remove_resource_controller
+        remove_core_env
+        remove_debug_listen
+    fi
+
     PREV_LINK=
     [ -L "$LINK" ] && PREV_LINK=$(readlink "$LINK")
     if ! atomic_symlink "releases/$_id" "$LIB/current"; then
@@ -648,13 +655,18 @@ remove_core_env() {
     _b='# apm-resource-env begin (managed by Alpine Proxy Manager, do not edit)'
     _e='# apm-resource-env end'
     [ -f "$_f" ] && grep -qxF "$_b" "$_f" || return 0
-    if ! grep -qxF "$_e" "$_f" || awk -v b="$_b" -v e="$_e" '$0 == b { i = 1; next } $0 == e { i = 0 } i && $0 != "export GODEBUG=disablethp=1" && $0 != "export GOGC=50" { bad = 1 } END { exit bad ? 0 : 1 }' "$_f"; then
+    if ! grep -qxF "$_e" "$_f" || awk -v b="$_b" -v e="$_e" '$0 == b { i = 1; next } $0 == e { i = 0 } i && $0 != "" && $0 != "export GODEBUG=disablethp=1" && $0 != "export GOGC=50" { bad = 1 } END { exit bad ? 0 : 1 }' "$_f"; then
         err "$_f 里 APM 的运行参数块已被修改 没有移除"
         return 0
     fi
+    [ ! -L "$_f" ] || _f=$(readlink -f -- "$_f") || return 0
     _t=$_f.apm-tmp.$$
-    awk -v b="$_b" -v e="$_e" '$0 == b { s = 1; next } s && $0 == e { s = 0; next } !s { print }' "$_f" > "$_t" || { rm -f -- "$_t"; return 0; }
-    if grep -q '[^[:space:]]' "$_t"; then chmod 644 "$_t"; mv -f -- "$_t" "$_f"; else rm -f -- "$_t" "$_f"; fi
+    cp -p -- "$_f" "$_t" && awk -v b="$_b" -v e="$_e" '$0 == b { s = 1; next } s && $0 == e { s = 0; next } !s { print }' "$_f" > "$_t" || { rm -f -- "$_t"; return 0; }
+    if [ -f "$SYSROOT/var/lib/alpine-proxy-manager/resource-singbox.envnew" ] && ! grep -q '[^[:space:]]' "$_t"; then
+        rm -f -- "$_t" "$_f" "$SYSROOT/var/lib/alpine-proxy-manager/resource-singbox.envnew"
+    else
+        mv -f -- "$_t" "$_f"
+    fi
     say "已移除 APM 写入的 sing-box 运行参数"
 }
 

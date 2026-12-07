@@ -126,14 +126,30 @@ _rsb_env_outside() { # 文件  输出标记块以外的内容
 }
 _rsb_env_inside() { awk -v b="$RSB_ENV_BEGIN" -v e="$RSB_ENV_END" '$0 == b { inb = 1; next } $0 == e { inb = 0; next } inb { print }' "$1"; }
 
-# 用 $2 的内容替换文件 内容只剩空白时删除文件
+_rsb_env_mark() { printf '%s/resource-singbox.envnew' "$(state_var)"; }
+
+# 用候选内容原子替换文件 保留原有权限与属主 符号链接改写它指向的文件 只有 APM 自己新建的文件在内容清空后删除
 _rsb_env_commit() { # 目标 候选
-    if grep -q '[^[:space:]]' "$2"; then
+    local _t _n
+    _t=$1
+    [ ! -L "$_t" ] || _t=$(readlink -f -- "$_t") || { rm -f -- "$2"; return 1; }
+    if [ ! -e "$_t" ]; then
         chmod 644 "$2"
-        mv -f -- "$2" "$1" || { rm -f -- "$2"; return 1; }
-    else
-        rm -f -- "$2" "$1"
+        mkdir -p -- "$(state_var)" && : > "$(_rsb_env_mark)"
+        mv -f -- "$2" "$_t" || { rm -f -- "$2"; return 1; }
+        return 0
     fi
+    if [ -f "$(_rsb_env_mark)" ] && ! grep -q '[^[:space:]]' "$2"; then
+        rm -f -- "$2" "$_t" "$(_rsb_env_mark)"
+        return 0
+    fi
+    _n=$_t.apm-new.$$
+    if cp -p -- "$_t" "$_n" && cat -- "$2" > "$_n" && mv -f -- "$_n" "$_t"; then
+        rm -f -- "$2"
+        return 0
+    fi
+    rm -f -- "$_n" "$2"
+    return 1
 }
 
 # 块完整 (有结束标记) 且块内只有 APM 自己会写的行时才允许改写
@@ -199,7 +215,9 @@ resource_adapter_singbox_env_state() {
         printf 'unknown'
         return 0
     fi
-    for _l in $(_rsb_env_inside "$_f" | sed 's/^export //'); do
+    for _l in $(_rsb_env_inside "$_f" | sed -n 's/^export //p'); do
+        # 管理员在块外设置了同名变量时以管理员为准 不算待重启
+        ! _rsb_env_outside "$_f" | grep -v '^[[:space:]]*#' | grep -qw "${_l%%=*}" || continue
         printf '%s\n' "$_env" | grep -qxF "$_l" || { printf 'pending'; return 0; }
     done
     printf 'applied'
@@ -333,6 +351,7 @@ resource_adapter_singbox_dynamic_enable() {
         sleep 1
         _i=$((_i + 1))
     done
+    [ "$_ctl" = effective ] || apm_warn "控制器还没有报告生效 (${_ctl:-无状态}) 请稍后执行 proxy-manager resource control status 核对"
     resource_adapter_singbox_env_apply || {
         apm_err "sing-box 运行参数没有能写入 主动控制没有启用"
         resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
@@ -344,7 +363,7 @@ resource_adapter_singbox_dynamic_enable() {
 resource_adapter_singbox_dynamic_disable() {
     local _rc
     _rc=0
-    resource_adapter_singbox_env_remove || apm_warn "sing-box 运行参数没有能移除 请检查 /etc/conf.d/sing-box"
+    resource_adapter_singbox_env_remove || { apm_err "sing-box 运行参数没有能移除 请检查 /etc/conf.d/sing-box"; return 1; }
     # 从未安装过控制器 (观察模式 静态 关闭) 时什么都不做 不改任何进程的限制 也不创建日志
     _rsb_rl_ours || [ -f "$(env_path "$RSB_RL_RUN/orig")" ] || return 0
     if _rsb_rl_ours; then
