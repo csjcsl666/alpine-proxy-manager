@@ -621,6 +621,26 @@ do_install() {
     say "  proxy-manager core list"
 }
 
+# 主动连接准入控制器的脚本在 Manager 目录里 卸载前必须停掉并移除它的服务 否则服务会不停重启一个不存在的脚本
+# 且 sing-box 的文件描述符限制可能停在低位
+remove_resource_controller() {
+    local _init _conf
+    _init=$SYSROOT/etc/init.d/apm-rlctl
+    [ -f "$_init" ] && grep -q '^# apm-managed: apm-rlctl' "$_init" || return 0
+    if command -v rc-service >/dev/null 2>&1; then
+        rc-service apm-rlctl stop >/dev/null 2>&1 || :
+        rc-update del apm-rlctl default >/dev/null 2>&1 || :
+    fi
+    if [ -f "$LIB/current/lib/rlctl-daemon.sh" ]; then
+        /bin/sh "$LIB/current/lib/rlctl-daemon.sh" release >/dev/null 2>&1 || err "没有能恢复 sing-box 的文件描述符限制 重启 sing-box 即可复位"
+    fi
+    rm -f -- "$_init" "$SYSROOT/etc/conf.d/apm-rlctl"
+    rm -rf -- "$SYSROOT/run/apm-rlctl"
+    _conf=$SYSROOT/etc/alpine-proxy-manager/resource.conf
+    [ ! -f "$_conf" ] || sed -i 's/^control_engine=active$/control_engine=observe/' "$_conf"
+    say "已停止并移除动态资源管理的主动控制器 (重新安装后需要再次确认才会启用)"
+}
+
 do_uninstall() {
     local _t _found
     _found=0
@@ -628,6 +648,7 @@ do_uninstall() {
     acquire_lock
 
     case $LIB in */alpine-proxy-manager) ;; *) die "不安全的安装目录: $LIB" ;; esac
+    remove_resource_controller
 
     if [ -L "$LINK" ]; then
         if link_is_ours; then

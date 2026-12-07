@@ -115,6 +115,7 @@ resource_gc_mode() {
 # 配置生成使用的回环调试监听地址 只有用户启用了 GC 辅助才有输出
 resource_debug_listen() {
     local _p
+    [ "$(resource_mode)" = dynamic ] || return 1
     [ "$(resource_gc_mode)" = auto ] || return 1
     _p=$(_res_get dbg_port)
     case $_p in ''|*[!0-9]*) return 1 ;; esac
@@ -468,7 +469,7 @@ _res_low_warning() {
 # 应用模式: 先安全停止并恢复旧模式 再应用新模式 任何时刻只有一个模式的专属项目
 # 参数 dynamic|fixed|off [--yes]  静态模式写入配置文件 必须先看计划再用 --yes 确认 (TUI 在显示计划后自己确认)
 resource_apply_mode() {
-    local _new _yes _cur _by
+    local _new _yes _cur _by _had_gc
     _new=$1
     shift
     _yes=no
@@ -532,7 +533,10 @@ resource_apply_mode() {
         fi
     fi
     # 任何新选择或切换后的 dynamic 都是 observe 主动控制必须由用户随后明确确认 其他模式没有控制引擎
-    _res_set "mode=$_new" "decided_by=$_by" init_done=yes first_detect=done protection=unset switching= control_engine="$(if [ "$_new" = dynamic ]; then printf observe; fi)" control_confirmed= || return 1
+    # GC 辅助与它的回环调试监听也只属于这一次动态选择 离开后清除记录并从 Core 配置里移除
+    _had_gc=$(resource_gc_mode)
+    _res_set "mode=$_new" "decided_by=$_by" init_done=yes first_detect=done protection=unset switching= control_engine="$(if [ "$_new" = dynamic ]; then printf observe; fi)" control_confirmed= gc=off dbg_port= || return 1
+    [ "$_had_gc" != auto ] || _res_drop_debug_listen
     _res_log switch-end "from=$_cur to=$_new after: $(_res_tcp_now)"
     case $_new in
         off) printf '资源管理已关闭 不再运行后台守护 不再施加任何资源限制 APM 修改过的设置已恢复 Core 配置与运行状态没有改动 选择已记录 重启 重装 Core 都不会自动重新开启\n' ;;
@@ -544,12 +548,15 @@ resource_apply_mode() {
 
 # 被打断的切换: 按实际状态拆除两种模式的专属项目 回到未选择
 resource_recover() {
+    local _had_gc
     _snell_need_root || return 4
     printf '清理资源管理的所有专属改动 (只恢复仍等于 APM 写入的内容)\n'
     _res_each_adapter fixed_remove || { apm_err "静态模式的改动没有完全清理"; return 1; }
     _res_each_adapter dynamic_disable || { apm_err "主动控制没有完全清理 请执行 proxy-manager resource release 后重试"; return 1; }
     if lm_enabled; then lowmem_disable || { apm_err "观察守护与保护没有完全恢复"; return 1; }; fi
-    _res_set mode=unset decided_by=none protection=unset switching= control_engine= control_confirmed= || return 1
+    _had_gc=$(resource_gc_mode)
+    _res_set mode=unset decided_by=none protection=unset switching= control_engine= control_confirmed= gc=off dbg_port= || return 1
+    [ "$_had_gc" != auto ] || _res_drop_debug_listen
     _res_log recover "to unset"
     printf '已恢复 当前没有运行任何资源管理模式 请重新选择\n'
 }
@@ -762,6 +769,14 @@ _res_control_text() { # 人类可读的主动控制行
         degraded:*) printf '! 降级 (%s) 主动控制没有真正生效 不提供保护 查看 proxy-manager resource control status' "${_ctl#degraded:}" ;;
         *) printf '%s' "$_ctl" ;;
     esac
+}
+
+_res_drop_debug_listen() {
+    if _res_each_adapter config_refresh; then
+        printf 'GC 辅助的调试监听已从 sing-box 配置移除 正在运行的 sing-box 要重启后才关闭该监听 APM 不会自动重启\n'
+    else
+        apm_warn "sing-box 配置没有更新 调试监听可能仍在配置里 请检查"
+    fi
 }
 
 resource_release() {

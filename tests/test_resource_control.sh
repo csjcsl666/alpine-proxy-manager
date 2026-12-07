@@ -255,11 +255,54 @@ assert_fail "关闭后没有调试监听" resource_debug_listen
 ready c1 64
 G0=$(sb_generate_config "$A/var/lib/alpine-proxy-manager/instances" 2>/dev/null); EX0=$(_sb_experimental "" )
 assert_eq "GC 关闭时 experimental 合并输出为空" "" "$EX0"
-_res_set gc=auto dbg_port=23456
+_res_set mode=dynamic gc=auto dbg_port=23456
 EX1=$(_sb_experimental "")
 assert_contains "开启时含回环监听" "$EX1" '"listen": "127.0.0.1:23456"'
 assert_fail "不含 0.0.0.0" sh -c "printf '%s' '$EX1' | /usr/bin/grep -q '0.0.0.0'"
 printf '{%s}' "${EX1#,}" | python3 -c 'import sys,json; json.load(sys.stdin)' && t_pass "合并输出是合法 JSON" || t_fail "合并输出不是合法 JSON"
 _res_set gc=off dbg_port=
+
+
+# ======== 离开动态模式后 GC 设置与调试监听一并清除 ========
+for to in off fixed; do
+    ready g_$to 64; rlreset
+    resource_apply_mode dynamic --yes >/dev/null 2>&1
+    resource_gc enable >/dev/null 2>&1
+    OUT=$(resource_apply_mode $to --yes 2>&1)
+    assert_eq "切到 $to: GC 记录已清除" off "$(resource_gc_mode)"
+    assert_eq "切到 $to: 端口记录已清除" "" "$(kv_get "$(CONF)" dbg_port)"
+    assert_fail "切到 $to: 配置不再生成调试监听" resource_debug_listen
+    assert_eq "切到 $to: 重新写过 Core 配置" 2 "$(rlcount refresh)"
+    assert_contains "切到 $to: 说明要重启才关闭监听" "$OUT" "APM 不会自动重启"
+    resource_apply_mode dynamic --yes >/dev/null 2>&1
+    assert_eq "切回 dynamic: GC 默认仍关闭" off "$(resource_gc_mode)"
+done
+ready g_rec 64; rlreset
+resource_apply_mode dynamic --yes >/dev/null 2>&1
+resource_gc enable >/dev/null 2>&1
+resource_recover >/dev/null 2>&1
+assert_eq "recover 后 GC 记录已清除" off "$(resource_gc_mode)"
+# 记录里残留 gc=auto 但模式不是动态时 (手工编辑或旧数据) 也不生成监听
+_res_set mode=off gc=auto dbg_port=23456
+assert_fail "非动态模式即使记录残留也不生成监听" resource_debug_listen
+
+# ======== 卸载 sing-box 一并移除控制器 授权失效 ========
+ready un1 64; rlreset
+resource_apply_mode dynamic --yes >/dev/null 2>&1
+resource_control active --yes >/dev/null 2>&1
+"$PM" sing-box version >/dev/null 2>&1
+singbox_uninstall >/dev/null 2>&1
+assert_ok "卸载 sing-box: 调用了控制器移除" test "$(rlcount disable)" -ge 1
+assert_fail "卸载 sing-box: 控制器不再运行" resource_adapter_singbox_dynamic_running
+assert_eq "卸载 sing-box: 引擎回到 observe" observe "$(resource_control_engine)"
+
+# ======== 真实适配函数: 从未接管过就不动任何限制 ========
+( . "$T_ROOT/lib/resource_singbox.sh"
+  new_s noctl >/dev/null 2>&1
+  resource_adapter_singbox_dynamic_release() { echo release >> "$T_TMP/noctl.log"; }
+  : > "$T_TMP/noctl.log"
+  resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
+  [ ! -s "$T_TMP/noctl.log" ] )
+assert_eq "没有控制器服务与原始记录时 disable 不执行 release" 0 "$?"
 
 t_done

@@ -2956,6 +2956,11 @@ singbox_uninstall() {
         _sb_rc stop >/dev/null 2>&1 || { apm_err "停止 sing-box 失败, 卸载已中止, 没有删除任何文件"; return 1; }
         _sb_wait_stopped || { apm_err "sing-box 没有停止, 卸载已中止, 没有删除任何文件"; return 1; }
     fi
+    # 主动准入控制器以 sing-box 用户运行 必须随 Core 一起移除 授权随之失效 重新安装后需要再次确认
+    if command -v resource_adapter_singbox_dynamic_disable >/dev/null 2>&1; then
+        resource_adapter_singbox_dynamic_disable || apm_warn "主动控制器没有完全移除 请执行 proxy-manager resource recover"
+        [ "$(resource_control_engine)" != active ] || _res_set control_engine=observe control_confirmed= || apm_warn "没有能把主动控制记录改回观察"
+    fi
     sbh_remove
     _snell_run rc-update del sing-box default >/dev/null 2>&1
     if [ -f "$(env_path "$SB_INIT")" ]; then

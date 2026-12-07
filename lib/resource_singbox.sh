@@ -245,6 +245,8 @@ resource_adapter_singbox_dynamic_enable() {
 resource_adapter_singbox_dynamic_disable() {
     local _rc
     _rc=0
+    # 从未安装过控制器 (观察模式 静态 关闭) 时什么都不做 不改任何进程的限制 也不创建日志
+    _rsb_rl_ours || [ -f "$(env_path "$RSB_RL_RUN/orig")" ] || return 0
     if _rsb_rl_ours; then
         _snell_run rc-service "$RSB_RL_SVC" stop >/dev/null 2>&1 || :
         _snell_run rc-update del "$RSB_RL_SVC" default >/dev/null 2>&1 || :
