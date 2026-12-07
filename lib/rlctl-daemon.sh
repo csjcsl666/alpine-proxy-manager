@@ -40,6 +40,7 @@ P_CRIT=${APM_RL_P_CRIT:-95}             # 使用率达到它无论是否增长�
 GROW_KB=${APM_RL_GROW_KB:-1024}         # 一个观察窗口内增加超过它算增长
 W_GROW=${APM_RL_W_GROW:-100}            # 增长观察窗口 (厘秒)
 W_EVENT=${APM_RL_W_EVENT:-500}          # memory.events 的 max 增量视为压力的窗口
+P_EVENT=${APM_RL_P_EVENT:-75}           # 不可回收内存低于它时 max 增量只是页缓存回收 不算压力 (百分比)
 W_STABLE=${APM_RL_W_STABLE:-300}        # 收紧 压力 GC 之后允许放宽前的最小稳定窗口
 W_CALM=${APM_RL_W_CALM:-1000}           # 压力条件消失持续多久才退出压力保护
 W_POSTGC=${APM_RL_W_POSTGC:-1000}       # GC 之后禁止放宽的窗口
@@ -63,7 +64,7 @@ TIGHT_MIN=16                            # 收紧幅度小于它不写 避免频�
 
 # 取数值参数 非数字回到默认 避免坏配置让控制器算错
 _num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
-for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
+for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT P_EVENT W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
     eval "_v=\$$_n"
     _num "$_v" || { eval "$_n=1"; TUNING_BAD=yes; }
 done
@@ -88,10 +89,15 @@ LOGN=0
 log() {
     LOGN=$((LOGN + 1))
     printf '%s %s\n' "$NOW" "$*" >> "$LOGF" 2>/dev/null || return 0
-    if [ $((LOGN % 200)) -eq 0 ]; then
-        _lsz=$(wc -c < "$LOGF" 2>/dev/null)
-        if [ "${_lsz:-0}" -gt 262144 ] 2>/dev/null; then mv -f -- "$LOGF" "$LOGF.1" 2>/dev/null; fi
-    fi
+    [ $((LOGN % 200)) -ne 0 ] || log_trim
+    return 0
+}
+
+# 控制器以 sing-box 用户运行 没有 /var/log 的写权限 不能改名轮转 只能原地清空自己拥有的日志文件
+log_trim() {
+    local _lsz
+    _lsz=$(wc -c < "$LOGF" 2>/dev/null) || return 0
+    if [ "${_lsz:-0}" -gt 262144 ] 2>/dev/null; then printf '%s 日志超过 256 KiB 已清空\n' "$NOW" > "$LOGF" 2>/dev/null; fi
     return 0
 }
 
@@ -242,6 +248,20 @@ mem_read() { # 设置 UK (anon+kernel+sock KiB) MAXEV 失败返回非零
     return 0
 }
 
+# ---- 调试监听 ----
+
+# 目标进程的网络命名空间里调试端口是否在监听 (只读 /proc 不连接) 返回 0 在监听 1 没有 2 无法判断
+gc_listening() {
+    local _sl _la _ra _st _seen
+    _seen=no
+    while read -r _sl _la _ra _st _; do
+        _seen=yes
+        case $_la in *:"$DBGHEX") [ "$_st" = 0A ] && return 0 ;; esac
+    done < "$PROC/$TPID/net/tcp" 2>/dev/null
+    [ "$_seen" = yes ] || return 2
+    return 1
+}
+
 # ---- 状态文件 ----
 
 LAST_EVENT=none
@@ -282,13 +302,14 @@ cmd_status() {
 CUR=0
 cmd_run() {
     local _tick _lastkey _L _lastprobe _prevF _c _F0 _U0 _cfd _Rk _Ls _inst _um _target _step _want _cap
-    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe
+    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe _t_gcprobe _floor _Ub
     _tick=$SLOW
     _lastkey=
     _lastprobe=0
     _prevF=0
     _F0=$F0_DEFAULT
     _U0=0
+    _Ub=0
     _cfd=$CFD_FLOOR_KB
     _t_tighten=0
     _t_relax=0
@@ -299,6 +320,7 @@ cmd_run() {
     _t_uref=0
     _t_grow=-1000000
     _t_gc=-1000000
+    _t_gcprobe=-1000000
     _gc_cd=$GC_CD0
     _gc_pre=0
     _gc_wait=0
@@ -311,9 +333,10 @@ cmd_run() {
     _settle_until=0
     _prs=no
     _initw=no
-    case $GC:$DBGPORT in auto:[0-9]*) GCS=pending ;; *) GCS=off ;; esac
+    case $GC:$DBGPORT in auto:[0-9]*) GCS=pending; DBGHEX=$(printf '%04X' "$DBGPORT") ;; *) GCS=off ;; esac
     trap 'now_cs; log "SIGTERM 恢复限制后退出"; restore; write_state; exit 0' TERM INT HUP
     now_cs
+    log_trim
     log "启动 R_MIN=${R_MIN_KB}KiB R_PCT=$R_PCT gc=$GCS"
     restore
     while :; do
@@ -321,7 +344,7 @@ cmd_run() {
         now_cs
         if ! find_target; then
             STATE=init
-            CONTROL=effective
+            CONTROL=degraded:no-target
             TKEY=
             _lastkey=
             CAPF=0
@@ -329,6 +352,7 @@ cmd_run() {
             CUR=0
             [ "$LAST_EVENT" = waiting-target ] || { LAST_EVENT=waiting-target; log "等待目标进程"; }
         else
+            CONTROL=effective
             if [ "$TKEY" != "$_lastkey" ]; then
                 # 新进程或重启后第一次看到 记录原始 soft 并先收紧到保守起步
                 if read_limits "$TPID"; then
@@ -350,6 +374,7 @@ cmd_run() {
                 _prevF=0
                 _cfd=$CFD_FLOOR_KB
                 _U0=0
+                _Ub=0
                 _unknown_since=0
                 _idle_since=$NOW
                 PEAKF=0
@@ -407,9 +432,11 @@ cmd_run() {
                 _Rk=$((LK * R_PCT / 100))
                 [ "$_Rk" -ge "$R_MIN_KB" ] || _Rk=$R_MIN_KB
                 _Ls=$((LK - _Rk))
-                # 每 FD 成本在线估计 用相对空载基线的累计平均 (连接足够多时才估计 且不低于下限) 连接数下降时不更新
-                if [ "$_U0" -gt 0 ] && [ $((F - _F0)) -ge 100 ] && [ "$F" -ge "$_prevF" ] && [ "$UK" -gt "$_U0" ]; then
-                    _c=$(( (UK - _U0) / (F - _F0) ))
+                # 每 FD 成本在线估计 用本轮负载相对最近一次空闲时内存的累计平均 (连接足够多时才估计 且不低于下限) 连接数下降时不更新
+                # 不能相对空载基线 U0 计算 上一轮负载的堆残留会被算到本轮少量连接头上 使 cap_fd 长期塌缩
+                [ "$F" -gt $((_F0 + 2 * SPARE)) ] || _Ub=$UK
+                if [ "$_Ub" -gt 0 ] && [ $((F - _F0)) -ge 100 ] && [ "$F" -ge "$_prevF" ] && [ "$UK" -gt "$_Ub" ]; then
+                    _c=$(( (UK - _Ub) / (F - _F0) ))
                     [ "$_c" -ge "$CFD_FLOOR_KB" ] || _c=$CFD_FLOOR_KB
                     [ "$_c" -le $((CFD_FLOOR_KB * 8)) ] || _c=$((CFD_FLOOR_KB * 8))
                     _cfd=$(( (_cfd * 7 + _c * 3) / 10 ))
@@ -424,18 +451,24 @@ cmd_run() {
                     _cap=$((UK - CFD_FLOOR_KB * (F - _F0)))
                     [ "$_cap" -gt 0 ] || _cap=$UK
                     _U0=$_cap
+                    _Ub=$_cap
                 fi
                 U0V=$_U0
                 CFDV=$_cfd
                 # 预算上限 (慢变量) 与瞬时守卫
-                if [ "$_Ls" -gt "$_U0" ]; then CAPF=$((_F0 + (_Ls - _U0) / _cfd)); else CAPF=$((F + SPARE)); fi
+                if [ "$_Ls" -gt "$_U0" ]; then CAPF=$((_F0 + (_Ls - _U0) / _cfd)); else CAPF=$((_F0 + SPARE + INIT_FDS)); fi
                 if [ "$_Ls" -gt "$UK" ]; then _inst=$((F + (_Ls - UK) / _cfd)); else _inst=$F; fi
+                # 备用 FD 下限 跟随当前 FD 数 但不超过 cap_fd 加备用 否则 FD 数一旦到达上限 下限会逐 tick 把 soft 顶过 cap_fd
+                _floor=$((F + SPARE))
+                [ "$_floor" -le $((CAPF + SPARE)) ] || _floor=$((CAPF + SPARE))
                 _target=$CAPF
                 [ "$_inst" -ge "$_target" ] || _target=$_inst
-                [ "$_target" -ge $((F + SPARE)) ] || _target=$((F + SPARE))
+                [ "$_target" -ge "$_floor" ] || _target=$_floor
                 [ "$_target" -le "$ORIG_SOFT" ] || _target=$ORIG_SOFT
                 # 压力信号
-                if [ "$_lastmax" -ge 0 ] && [ "$MAXEV" -gt "$_lastmax" ]; then _t_event=$NOW; fi
+                # memory.events 的 max 在页缓存顶到上限被回收时同样增长 这在 Linux 上是常态 (例如 sing-box 自身的代码页记在本 cgroup)
+                # 只有不可回收内存本身也偏高时才说明接近 OOM 否则空载的服务器会一直处于压力保护 新连接全部被拒绝
+                if [ "$_lastmax" -ge 0 ] && [ "$MAXEV" -gt "$_lastmax" ] && [ $((UK * 100)) -ge $((LK * P_EVENT)) ]; then _t_event=$NOW; fi
                 _lastmax=$MAXEV
                 # 内存增长观察 单个窗口内增加超过 GROW_KB 算增长 并保持 W_EVENT
                 if [ "$_uref" -lt 0 ]; then _uref=$UK; _t_uref=$NOW
@@ -470,7 +503,7 @@ cmd_run() {
                 if [ "$_growing" = yes ] || [ $((UK * 100)) -ge $((LK * P_CRIT)) ]; then _real=yes; fi
                 if [ "$_real" = no ]; then
                     _target=$CAPF
-                    [ "$_target" -ge $((F + SPARE)) ] || _target=$((F + SPARE))
+                    [ "$_target" -ge "$_floor" ] || _target=$_floor
                     [ "$_target" -le "$ORIG_SOFT" ] || _target=$ORIG_SOFT
                 fi
                 # 决策 收紧立即 放宽需全部条件
@@ -493,7 +526,7 @@ cmd_run() {
                 [ "$_want" -le "$ORIG_SOFT" ] || _want=$ORIG_SOFT
                 # 压力期间不抬高下限 soft 保持冻结 否则会随 FD 数逐 tick 上爬 突发连接把内存推过上限
                 if [ "$_prs" != yes ] || [ "$_want" -gt "$CUR" ]; then
-                    [ "$_want" -ge $((F + SPARE)) ] || _want=$((F + SPARE))
+                    [ "$_want" -ge "$_floor" ] || _want=$_floor
                 fi
                 if [ "$_want" != "$CUR" ] && [ -z "$DEG" ]; then
                     if setsoft "$TPID" "$_want" "$HARD"; then
@@ -519,6 +552,15 @@ cmd_run() {
                         LAST_EVENT=gc-effective
                     fi
                     _gc_wait=0
+                fi
+                # 调试监听不存在时如实显示 unavailable 而不是永远停在 pending 只在连接很少时检查 避免读很长的连接表
+                if [ "$GCS" != off ] && [ "$F" -le $((_F0 + 2 * SPARE)) ] && [ $((NOW - _t_gcprobe)) -ge "$T_REPROBE" ]; then
+                    _t_gcprobe=$NOW
+                    gc_listening
+                    case $? in
+                        1) [ "$GCS" = unavailable ] || { GCS=unavailable; LAST_EVENT=gc-no-listener; log "GC 调试监听 127.0.0.1:$DBGPORT 不存在 (需要重启 sing-box 使配置生效)"; } ;;
+                        0) [ "$GCS" != unavailable ] || [ "$_gcfails" -ge "$GC_FAILS_MAX" ] || { GCS=pending; _gc_cd=$GC_CD0; } ;;
+                    esac
                 fi
                 # 连接峰值与空闲时间
                 if [ "$F" -ge "$PEAKF" ] || [ $((NOW - _peakT)) -ge "$W_PEAK" ]; then PEAKF=$F; _peakT=$NOW; fi

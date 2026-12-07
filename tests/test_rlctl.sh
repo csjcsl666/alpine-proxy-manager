@@ -290,7 +290,76 @@ printf '' > "$PROC/$SUP/task/$SUP/children"
 start_daemon
 sleep 0.4
 assert_eq "没有 sing-box 时状态为 init" init "$(sget state)"
+assert_eq "没有 sing-box 时不宣称 effective" degraded:no-target "$(sget control)"
+printf '%s ' "$SB" > "$PROC/$SUP/task/$SUP/children"
+waitkv control effective 3 && t_pass "sing-box 出现后回到 effective" || t_fail "目标出现后没有回到 effective" "$(sget control)"
 stop_daemon
+
+# ---- cap_fd 是硬上限 FD 数到达上限后备用下限不能把 soft 一路顶上去 ----
+rm -f "$RUN/state" "$RUN/orig"
+setlim 2097151 2097152; setfd 30; setmem 29
+APM_RL_CFD_FLOOR_KB=1000 start_daemon
+waitkv control effective 3
+sleep 0.5
+CAP=$(sget cap_fd)
+SPAREV=16
+for _step in 40 80 120 160; do
+    setfd $((CAP + _step))
+    sleep 0.2
+done
+S=$(getsoft)
+[ "$S" -le $((CAP + SPAREV)) ] && t_pass "FD 超过 cap_fd 后 soft ($S) 不超过 cap_fd 加备用 ($CAP + $SPAREV)" || t_fail "soft 随 FD 数越过 cap_fd" "soft=$S cap=$CAP fds=$((CAP + 160))"
+stop_daemon
+
+# ---- 上一轮负载的堆残留不能抬高每 FD 成本 ----
+rm -f "$RUN/state" "$RUN/orig"
+setlim 2097151 2097152; setfd 30; setmem 29
+start_daemon
+waitkv control effective 3
+sleep 0.3
+CAP0=$(sget cap_fd)
+setload 30 60          # 一轮负载退光后 内存里还留着约 60 MiB 残留
+sleep 0.4
+for _n in 80 140 200 240; do setload $_n 60; sleep 0.15; done
+CAP1=$(sget cap_fd)
+[ "$CAP1" -ge $((CAP0 * 8 / 10)) ] && t_pass "残留存在时重开连接 cap_fd 没有塌缩 ($CAP0 -> $CAP1)" || t_fail "cap_fd 被残留抬高的成本压垮" "$CAP0 -> $CAP1 cfd=$(sget cfd_kib)"
+stop_daemon
+
+# ---- 页缓存顶到上限产生的 max 事件不算压力 ----
+rm -f "$RUN/state" "$RUN/orig"
+setlim 2097151 2097152; setfd 30; setmem 29 100
+start_daemon
+waitkv control effective 3
+sleep 0.5
+for _ev in 120 140 160 180 200; do setload 100 0 $_ev; sleep 0.1; done
+assert_ne "不可回收内存很低时 max 事件持续增长 不进入 pressure" pressure "$(sget state)"
+[ "$(getsoft)" -ge 200 ] && t_pass "此时仍在正常放行连接 (soft=$(getsoft))" || t_fail "连接额度被页缓存回收压低" "$(getsoft)"
+for _ev in 220 240 260; do setload 400 55 $_ev; sleep 0.1; done
+waitkv state pressure 3 && t_pass "不可回收内存偏高时 max 事件仍进入 pressure" || t_fail "高水位下 max 事件没有触发保护" "$(sget state)"
+stop_daemon
+
+# ---- 日志超限时原地清空 (控制器用户没有 /var/log 的写权限 不能改名) ----
+rm -f "$RUN/state" "$RUN/orig"
+dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\0' x > "$LOG"
+setfd 30; setmem 29; setlim 2097151 2097152
+start_daemon
+waitkv control effective 3
+[ "$(wc -c < "$LOG")" -lt 65536 ] && t_pass "超过 256 KiB 的日志已原地清空" || t_fail "日志没有清空" "$(wc -c < "$LOG")"
+[ ! -e "$LOG.1" ] && t_pass "没有依赖改名轮转" || t_fail "仍在改名轮转"
+stop_daemon
+
+# ---- 调试监听不存在时 gc 显示 unavailable 而不是永远 pending ----
+rm -f "$RUN/state" "$RUN/orig"
+mkdir -p "$PROC/$SB/net"
+printf '  sl  local_address rem_address   st\n   0: 0100007F:4E21 00000000:0000 0A\n' > "$PROC/$SB/net/tcp"
+setlim 2097151 2097152; setfd 30; setmem 29
+APM_RL_T_REPROBE=20 start_daemon
+waitkv gc unavailable 3 && t_pass "端口 20999 没有监听: gc=unavailable" || t_fail "gc 状态" "$(sget gc)"
+assert_eq "监听缺失不影响准入" effective "$(sget control)"
+printf '   1: 0100007F:5207 00000000:0000 0A\n' >> "$PROC/$SB/net/tcp"
+waitkv gc pending 3 && t_pass "监听出现后回到 pending (尚未调用过)" || t_fail "监听出现后 gc 状态" "$(sget gc)"
+stop_daemon
+rm -rf "$PROC/$SB/net"
 
 assert_eq "守护脚本语法正确" 0 "$(sh -n "$DAEMON" && echo 0 || echo 1)"
 t_done
