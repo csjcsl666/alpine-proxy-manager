@@ -25,19 +25,27 @@ ecn_value() { _ecn_read "$(_ecn_path)"; }
 
 ecn_mode_text() { # 值
     case $1 in
-        0) printf '关闭：既不请求也不接受 ECN' ;;
-        1) printf '主动收发：发起连接时请求 ECN，也接受对端的请求' ;;
-        2) printf '被动接受：只在对端请求时接受，自己不请求（内核默认）' ;;
-        *) printf '其他取值（本页只管理 0 1 2，不改动它）' ;;
+        0) printf '关闭（不请求也不接受）' ;;
+        1) printf '主动收发（发起时请求，也接受请求）' ;;
+        2) printf '被动接受（只在对端请求时使用）' ;;
+        *) printf '其他取值 %s（本页不管理）' "$1" ;;
     esac
 }
 
 ecn_fallback_text() { # 值
     case $1 in
-        1) printf '开启：握手时没有收到 ECN 响应就回退为不用 ECN 重试' ;;
-        0) printf '关闭：不回退' ;;
-        *) printf '其他取值' ;;
+        1) printf '开启（握手无响应时改用普通方式重试）' ;;
+        0) printf '关闭' ;;
+        *) printf '其他取值 %s' "$1" ;;
     esac
+}
+
+# 回退参数: 内核没有提供 与 读不到 是两种状态
+ecn_fallback_state() {
+    local _v
+    if _v=$(_ecn_read "$(_ecn_fb_path)"); then ecn_fallback_text "$_v"
+    elif [ -e "$(_ecn_fb_path)" ]; then printf '无法读取'
+    else printf '内核没有提供'; fi
 }
 
 # sysctl 配置文件里是否设置了 tcp_ecn: 输出文件名 (重启后会按它恢复), 没有则返回 1
@@ -102,7 +110,9 @@ ecn_set() {
     fi
     _ecn_save_orig "$_cur" || { apm_err "无法保存原值到 $(_ecn_orig_file)，没有做任何修改"; return 1; }
     _ecn_write "$1" || return 1
-    printf 'tcp_ecn：%s -> %s（只对之后新建的连接生效，已有连接不变；仅运行时有效，没有修改任何 sysctl 配置文件）\n' "$_cur" "$1"
+    printf '已切换为 %s\n' "$(ecn_mode_text "$1")"
+    printf 'tcp_ecn：%s -> %s\n' "$_cur" "$1"
+    printf '只对之后新建的连接生效，重启后失效，没有修改 sysctl 配置文件\n'
 }
 
 # 恢复到切换前保存的原值
@@ -179,53 +189,91 @@ ecn_probe() {
     return 0
 }
 
-# 状态页内容 (CLI 与 TUI 共用): 配置 + 一次实际连接检查
+# 三层信息 (V110-003): ecn_status 日常状态  ecn_detail 详细诊断  ecn_help 术语与限制  TUI 与命令行共用
+
+# 日常状态: 当前模式 内核支持 回退 本次采样的实际协商
 ecn_status() {
-    local _v _fb _o _f
-    printf 'ECN 状态\n'
+    local _v _o _f
     if ! ecn_supported; then
-        printf '  内核支持：否（没有 %s）\n' "$(_ecn_path)"
+        printf '当前模式：不可用\n'
+        printf '内核支持：不支持（没有 tcp_ecn 参数）\n'
         return 0
     fi
-    printf '  内核支持：是\n'
-    if _v=$(ecn_value); then
-        printf '  tcp_ecn：%s  %s\n' "$_v" "$(ecn_mode_text "$_v")"
+    if _v=$(ecn_value); then printf '当前模式：%s\n' "$(ecn_mode_text "$_v")"
+    else printf '当前模式：无法读取（权限或环境限制）\n'; fi
+    printf '内核支持：支持\n'
+    printf '失败回退：%s\n' "$(ecn_fallback_state)"
+    if ! ecn_probe; then
+        printf '实际协商：无法检查（%s）\n' "$ECN_ERR"
+    elif [ "$ECN_CONNS" -eq 0 ]; then
+        printf '实际协商：本次没有可检测的连接（不代表失败）\n'
     else
-        printf '  tcp_ecn：无法读取（权限或环境限制）\n'
+        printf '实际协商：本次读取 %s 条连接，%s 条协商了 ECN\n' "$ECN_CONNS" "$ECN_NEG"
     fi
-    if _fb=$(_ecn_read "$(_ecn_fb_path)"); then
-        printf '  tcp_ecn_fallback：%s  %s\n' "$_fb" "$(ecn_fallback_text "$_fb")"
-    else
-        printf '  tcp_ecn_fallback：内核没有提供\n'
+    if _o=$(ecn_saved); then printf '切换之前：%s，可恢复\n' "$(ecn_mode_text "$_o")"; fi
+    if _f=$(ecn_conf_file); then printf '! 开机配置 %s 设置了 ECN，重启后以它为准\n' "$_f"; fi
+    if [ "${ECN_TUN_UNKNOWN:-0}" = 1 ]; then printf '! 读不到 TUN 地址，协商数可能包含本机 TUN 段\n'; fi
+}
+
+ecn_detail() {
+    local _v _fb _o _f
+    printf '本页数据在打开时读取一次，不做持续监测\n'
+    printf '\n[内核参数]\n'
+    if ! ecn_supported; then
+        printf '  内核不提供 tcp_ecn：%s\n' "$(_ecn_path)"
+        return 0
     fi
-    if _o=$(ecn_saved); then
-        printf '  切换前的原值：%s（已保存，可恢复）\n' "$_o"
-    else
-        printf '  切换前的原值：本次开机后没有通过 APM 修改过\n'
-    fi
-    if _f=$(ecn_conf_file); then
-        printf '  sysctl 配置：%s 设置了 tcp_ecn（重启后按它恢复，APM 不修改它）\n' "$_f"
-    fi
-    printf '\n实际连接协商（ss -tie，只检查一次，只看已建立的 TCP 连接）\n'
+    if _v=$(ecn_value); then printf '  net.ipv4.tcp_ecn = %s\n' "$_v"; else printf '  net.ipv4.tcp_ecn 无法读取\n'; fi
+    if _fb=$(_ecn_read "$(_ecn_fb_path)"); then printf '  net.ipv4.tcp_ecn_fallback = %s\n' "$_fb"
+    else printf '  net.ipv4.tcp_ecn_fallback：%s\n' "$(ecn_fallback_state)"; fi
+    if _o=$(ecn_saved); then printf '  切换前原值：%s（%s）\n' "$_o" "$(_ecn_orig_file)"
+    else printf '  切换前原值：本次开机后没有经 APM 修改\n'; fi
+    if _f=$(ecn_conf_file); then printf '  开机配置：%s\n' "$_f"
+    else printf '  开机配置：sysctl 配置文件里没有设置 tcp_ecn\n'; fi
+    printf '\n[连接采样]（ss -H -tine state established）\n'
     if ! ecn_probe; then
         printf '  无法检查：%s\n' "$ECN_ERR"
         return 0
     fi
-    if [ "$ECN_CONNS" -eq 0 ]; then
-        printf '  没有可统计的连接，无可检测连接（这不代表 ECN 失败）\n'
-    else
-        printf '  统计的连接：%s\n' "$ECN_CONNS"
-        printf '  已协商 ECN（ecn）：%s\n' "$ECN_NEG"
-        printf '  未协商 ECN：%s\n' "$((ECN_CONNS - ECN_NEG))"
-        printf '  收到过带 ECT 码点的包（ecnseen）：%s\n' "$ECN_SEEN"
-    fi
-    printf '  不计入：本机回环连接 %s 条，本机 TUN 接口上的连接 %s 条（它们的另一端在本机内核里，不反映网络路径）\n' "$ECN_LOOP" "$ECN_TUN"
-    if [ "$ECN_TUN_UNKNOWN" = 1 ]; then
-        printf '  注意：检测到 TUN 接口但读不到它的地址，无法排除 TUN 本机段，上面的数字可能包含它们\n'
-    fi
-    printf '  说明：每条 TCP 连接各自协商。这里统计的是本机套接字与它的直接对端；经过 TUN、NAT、代理的访问由多段 TCP 组成，每一段分别协商，本页只反映本机这一段\n'
-    printf '  说明：ecn 表示握手时双方成功协商；ecnseen 只表示见过带 ECT 码点的包，不是 CE 拥塞标记，不能据此判断发生过拥塞\n'
-    printf '  说明：切换模式只影响之后新建的连接，已有连接保持原来的协商结果\n'
+    printf '  计入的连接：%s\n' "$ECN_CONNS"
+    printf '  已协商（ecn）：%s\n' "$ECN_NEG"
+    printf '  未协商：%s\n' "$((ECN_CONNS - ECN_NEG))"
+    printf '  见过 ECT 标记（ecnseen）：%s\n' "$ECN_SEEN"
+    printf '  排除的回环连接：%s\n' "$ECN_LOOP"
+    printf '  排除的本机 TUN 段连接：%s\n' "$ECN_TUN"
+    if [ "$ECN_TUN_UNKNOWN" = 1 ]; then printf '  注意：有 TUN 接口但读不到地址，无法排除 TUN 本机段\n'; fi
+    printf '  CE 拥塞标记：本页不统计\n'
+}
+
+ecn_help() {
+    cat <<'EOS'
+模式
+  关闭      既不请求也不接受 ECN
+  主动收发  发起连接时请求，也接受对端请求
+  被动接受  只在对端请求时使用，常见的内核默认值
+
+切换
+  只改运行时参数，只影响之后新建的连接
+  重启后失效，APM 不写 sysctl 配置文件
+  恢复原值回到本次开机第一次切换之前
+  主动收发在个别网络设备上可能导致握手变慢，
+  失败回退开启时内核会改用普通方式重试
+
+术语
+  协商      握手时双方同意使用 ECN
+  ECT       数据包声明支持 ECN 的标记
+  ecnseen   收到过带 ECT 标记的包
+  CE        网络设备表示发生拥塞的标记
+
+范围
+  统计只覆盖本机套接字与直接对端
+  经过代理、NAT、TUN 的访问由多段 TCP 组成，
+  每段分别协商，本页不代表整条链路
+  开启 ECN 不保证速度或延迟改善
+
+命令  apm ecn status | detail | help | set 0|1|2 | restore
+文档  https://github.com/csjcsl666/alpine-proxy-manager#ecn-管理
+EOS
 }
 
 ecn_cli() {
@@ -233,12 +281,14 @@ ecn_cli() {
     _sub=${1:-status}
     [ $# -eq 0 ] || shift
     case $_sub in
-        status) ecn_status ;;
+        status) printf 'ECN 管理\n'; ecn_status; printf '详细诊断 apm ecn detail  帮助 apm ecn help\n' ;;
+        detail) ecn_detail ;;
+        help) ecn_help ;;
         set) [ $# -eq 1 ] || { apm_err "用法: ecn set 0|1|2"; return 2; }; ecn_set "$1" ;;
         off) ecn_set 0 ;;
         active) ecn_set 1 ;;
         passive) ecn_set 2 ;;
         restore) ecn_restore ;;
-        *) apm_err "用法: ecn [status | set 0|1|2 | off | active | passive | restore]"; return 2 ;;
+        *) apm_err "用法: ecn [status | detail | help | set 0|1|2 | off | active | passive | restore]"; return 2 ;;
     esac
 }

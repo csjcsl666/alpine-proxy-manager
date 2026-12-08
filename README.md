@@ -293,7 +293,9 @@ apm resource log
 系统级功能 直接管理内核的 TCP ECN (显式拥塞通知) 参数与系统 TCP 连接状态 不依赖 sing-box Snell 或任何代理 Core 没有安装任何 Core 也可以使用 入口 `apm` 主菜单的 `ECN 管理` 命令行 `apm ecn`
 
 ```
-apm ecn status                  # 内核是否支持 tcp_ecn 当前值与含义 tcp_ecn_fallback 已建立连接的实际协商统计
+apm ecn status                  # 当前模式 内核支持 失败回退 本次连接检查的协商数
+apm ecn detail                  # 内核参数 原值与开机配置 连接采样明细
+apm ecn help                    # 模式 术语与适用范围
 apm ecn set 0                   # 关闭 ECN
 apm ecn set 1                   # 主动收发 发起连接时请求 ECN 也接受对端的请求
 apm ecn set 2                   # 被动接受 只在对端请求时接受 内核默认
@@ -304,9 +306,9 @@ apm ecn restore                 # 恢复切换前保存的原值
 - 第一次切换前把原值保存在 `/run/alpine-proxy-manager/ecn.orig` (重启后清空) 多次切换后 `restore` 仍回到最初的值
 - 切换只影响之后新建的连接 已有连接保持原来的协商结果 切换后要观察协商结果必须使用新建的连接
 - 需要 root 不是 root 时不会修改 也不会自动 sudo 会给出需要手动执行的 `sysctl -w` 命令 写入后回读不一致或没有权限会明确报错
-- 实际协商检查只在打开页面或运行 `status` 时执行一次 `ss -tie` 统计已建立的 TCP 连接 需要 iproute2 的 `ss` (Alpine 为 `iproute2-ss`) 没有 `-e` 时 iproute2 6.17 与 7.2 不输出 `ecn` 标记
+- 实际协商检查只在打开页面或运行 `status` 与 `detail` 时执行一次 `ss -tie` 统计已建立的 TCP 连接 需要 iproute2 的 `ss` (Alpine 为 `iproute2-ss`) 没有 `-e` 时 iproute2 6.17 与 7.2 不输出 `ecn` 标记
 - 统计的是本机套接字与它的直接对端协商的结果 每条 TCP 连接各自协商 经过 TUN NAT 代理的访问由多段 TCP 组成 每一段分别协商 页面只反映本机这一段 不代表端到端 本机回环连接与本机 TUN 接口上的连接 (另一端在本机内核里) 不计入 页面单独显示这两类的条数 检测到 TUN 接口但读不到它的地址时会提示数字可能包含 TUN 本机段
-- `ecn` 表示握手时双方成功协商 `ecnseen` 只表示见过带 ECT 码点的包 不是 CE 拥塞标记 不能据此判断发生过拥塞 没有可统计的连接时显示 无可检测连接 不当作失败
+- `ecn` 表示握手时双方成功协商 `ecnseen` 只表示见过带 ECT 码点的包 不是 CE 拥塞标记 不能据此判断发生过拥塞 没有可统计的连接时说明本次没有可检测的连接 不当作失败 CE 拥塞标记不统计
 
 ## AnyTLS Gateway
 

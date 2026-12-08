@@ -1020,23 +1020,43 @@ _tui_overview() {
     _tui_resources
 }
 
-# ECN 管理 (主菜单一级入口, 直接管理内核 TCP 参数, 不依赖任何代理 Core): 页首实时显示配置与一次连接检查, 选项切换运行时模式或恢复原值 (只改 net.ipv4.tcp_ecn, 不写配置文件)
+# ECN 管理 (主菜单一级入口 直接管理内核 TCP 参数 不依赖任何代理 Core) 页首是当前状态与一次连接检查
+# 选项切换运行时模式或恢复原值 (只改 net.ipv4.tcp_ecn 不写配置文件) 内核不支持时只保留诊断与帮助
+_tui_ecn_items() {
+    local _v _o _k _n _mark
+    if ecn_supported; then
+        _v=$(ecn_value) || _v=
+        for _k in 0:off 1:active 2:passive; do
+            _n=${_k%%:*}
+            _mark=
+            [ "$_v" != "$_n" ] || _mark=" [当前]"
+            case $_n in
+                0) printf '%s|关闭 ECN%s\n' "${_k#*:}" "$_mark" ;;
+                1) printf '%s|主动收发：发起时请求，也接受请求%s\n' "${_k#*:}" "$_mark" ;;
+                2) printf '%s|被动接受：只在对端请求时使用%s\n' "${_k#*:}" "$_mark" ;;
+            esac
+        done
+        if _o=$(ecn_saved); then printf 'restore|恢复切换前的原值（tcp_ecn=%s）\n' "$_o"
+        else printf 'restore|恢复切换前的原值（当前没有可恢复的值）\n'; fi
+    fi
+    printf 'detail|详细诊断\nhelp|帮助说明\n'
+}
+
 tui_ecn_menu() {
     while :; do
         _tui_clear
         _tui_header "ECN 管理"
         _tui_do ecn_status
         printf '\n'
-        tui_choose "off|关闭 ECN（tcp_ecn=0）
-active|主动收发（tcp_ecn=1）
-passive|被动接受（tcp_ecn=2）
-restore|恢复切换前的原值" "返回"
+        tui_choose "$(_tui_ecn_items)" "返回"
         case $TUI_KEY in
             back) return 0 ;;
             off) _tui_ecn_apply set 0 ;;
             active) _tui_ecn_apply set 1 ;;
             passive) _tui_ecn_apply set 2 ;;
             restore) _tui_ecn_apply restore ;;
+            detail) _tui_clear; _tui_header "ECN 管理 · 详细诊断"; _tui_report "ECN 管理 · 详细诊断" ecn_detail ;;
+            help) _tui_clear; _tui_header "ECN 管理 · 帮助说明"; _tui_report "ECN 管理 · 帮助说明" ecn_help ;;
         esac
         [ "${TUI_EOF:-0}" != 1 ] || return 0
     done
