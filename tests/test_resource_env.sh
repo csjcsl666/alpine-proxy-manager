@@ -118,6 +118,20 @@ resource_adapter_singbox_env_apply >/dev/null
 resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
 assert_fail "dynamic_disable 移除运行参数" test -e "$F"
 
+# 运行参数移除失败时控制器仍要拆掉
+fresh
+(
+    resource_adapter_singbox_env_remove() { return 1; }
+    _snell_run() { printf '%s\n' "$*" >> "$T_TMP/calls"; }
+    resource_adapter_singbox_dynamic_release() { return 0; }
+    mkdir -p "$A/etc/init.d"
+    printf '# apm-managed: apm-rlctl\n' > "$A$RSB_RL_INIT"
+    ! resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
+)
+assert_eq "移除失败返回非零" 0 $?
+assert_contains "仍然停止控制器" "$(cat "$T_TMP/calls")" "rc-service apm-rlctl stop"
+assert_fail "仍然删除服务文件" test -e "$A$RSB_RL_INIT"
+
 # 启用路径: 控制器起得来才写 起不来不留
 # Core 版本门槛 1.14.2
 core_discover() { CF_VERSION_REPORTED=$FAKEVER; }

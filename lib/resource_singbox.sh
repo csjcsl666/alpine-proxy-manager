@@ -337,6 +337,13 @@ resource_adapter_singbox_dynamic_release() {
     _snell_run /bin/sh "$(env_path "$RSB_RL_DAEMON")" release
 }
 
+# 只更新控制器设置并重启它 不经过启用时的版本与权限门槛 控制器自己会重新核对
+resource_adapter_singbox_dynamic_reload() { # GC DBGPORT
+    _rsb_rl_ours || return 0
+    _rsb_rl_write_confd "${1:-off}" "${2:-}" || return 1
+    _snell_run rc-service "$RSB_RL_SVC" restart >/dev/null 2>&1
+}
+
 # 启用 参数 GC (auto|off) DBGPORT 返回非零时没有留下任何服务与设置
 resource_adapter_singbox_dynamic_enable() {
     local _i _ctl
@@ -358,8 +365,12 @@ resource_adapter_singbox_dynamic_enable() {
     while [ "$_i" -lt 8 ]; do
         _ctl=$(resource_adapter_singbox_dynamic_kv 2>/dev/null | sed -n 's/^control=//p')
         case $_ctl in
-            degraded:no-prlimit*|degraded:no-permission*|degraded:verify*|degraded:core-*)
+            degraded:no-prlimit*|degraded:no-permission*|degraded:verify*)
                 apm_err "控制器无法修改 sing-box 的文件描述符限制 ($_ctl) 主动控制没有启用 保持观察模式 APM 不会扩大权限"
+                resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
+                return 1 ;;
+            degraded:core-*)
+                apm_err "正在运行的 sing-box 版本不支持主动控制 (需要 1.14.2 或更新 若刚更换过 Core 请先重启 sing-box) 保持观察模式"
                 resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
                 return 1 ;;
             effective) break ;;
@@ -377,11 +388,12 @@ resource_adapter_singbox_dynamic_enable() {
 }
 
 resource_adapter_singbox_dynamic_disable() {
-    local _rc
+    local _rc _env
     _rc=0
-    resource_adapter_singbox_env_remove || { apm_err "sing-box 运行参数没有能移除 请检查 /etc/conf.d/sing-box"; return 1; }
+    _env=0
+    resource_adapter_singbox_env_remove || { apm_err "sing-box 运行参数没有能移除 请检查 /etc/conf.d/sing-box"; _env=1; }
     # 从未安装过控制器 (观察模式 静态 关闭) 时什么都不做 不改任何进程的限制 也不创建日志
-    _rsb_rl_ours || [ -f "$(env_path "$RSB_RL_RUN/orig")" ] || return 0
+    _rsb_rl_ours || [ -f "$(env_path "$RSB_RL_RUN/orig")" ] || return "$_env"
     if _rsb_rl_ours; then
         _snell_run rc-service "$RSB_RL_SVC" stop >/dev/null 2>&1 || :
         _snell_run rc-update del "$RSB_RL_SVC" default >/dev/null 2>&1 || :
@@ -396,7 +408,7 @@ resource_adapter_singbox_dynamic_disable() {
     if _rsb_rl_ours; then rm -f -- "$(env_path "$RSB_RL_INIT")"; fi
     rm -f -- "$(env_path "$RSB_RL_CONFD")"
     rm -rf -- "$(env_path "$RSB_RL_RUN")"
-    return 0
+    return "$_env"
 }
 
 # 配置里的 GC 辅助调试监听变化后重新生成并写入配置 不重启 不重新加载 sing-box

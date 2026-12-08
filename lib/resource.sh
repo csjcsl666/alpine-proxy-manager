@@ -825,6 +825,10 @@ resource_control() {
             [ "$(resource_mode)" = dynamic ] || { apm_err "请先选择动态资源管理模式 (proxy-manager resource mode dynamic)"; return 1; }
             _res_need_core || return 1
             if [ "$(resource_control_engine)" = active ] && _res_each_adapter dynamic_running >/dev/null 2>&1; then
+                _c=$(_res_first_adapter dynamic_kv 2>/dev/null | sed -n 's/^control=//p')
+                case $_c in
+                    degraded:*) apm_err "主动控制已授权但当前降级 (${_c#degraded:}) 没有提供保护 查看 proxy-manager resource control status"; return 1 ;;
+                esac
                 printf '主动控制已启用\n'
                 return 0
             fi
@@ -881,14 +885,14 @@ resource_gc() {
             printf 'GC 辅助会在 sing-box 配置里启用调试监听 127.0.0.1:%s (只绑定回环 没有认证 包含 pprof 性能剖析与 GC 触发 本机任何用户都可访问) 需要重新加载或重启 sing-box 后才生效 APM 不会自动重启正在工作的代理服务\n' "$_p"
             _res_set gc=auto "dbg_port=$_p" || return 1
             _res_each_adapter config_refresh || { _res_set gc=off dbg_port= ; apm_err "配置没有写入 GC 辅助没有启用"; return 1; }
-            if [ "$(resource_mode)" = dynamic ] && [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_enable auto "$_p" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
+            if [ "$(resource_mode)" = dynamic ] && [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_reload auto "$_p" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
             _res_log gc "enable port=$_p"
             printf '已写入配置 请在合适的时候执行 proxy-manager sing-box restart 使调试监听生效 在此之前 GC 辅助显示不可用\n' ;;
         disable)
             _snell_need_root || return 4
             _res_set gc=off dbg_port= || return 1
             _res_each_adapter config_refresh || apm_warn "配置没有更新 请检查"
-            if [ "$(resource_mode)" = dynamic ] && [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_enable off "" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
+            if [ "$(resource_mode)" = dynamic ] && [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_reload off "" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi
             _res_log gc "disable"
             printf 'GC 辅助已关闭 调试监听会在 sing-box 下次重新加载或重启后移除 APM 不会自动重启\n' ;;
         *) apm_err "用法: resource gc [status | enable | disable]"; return 2 ;;

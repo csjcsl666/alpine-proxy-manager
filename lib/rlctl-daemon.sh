@@ -130,24 +130,30 @@ find_target() {
 
 # 准入靠文件描述符用尽时 accept 失败实现 sing-box 1.14.2 起才会退避重试
 # 更早的版本原地空转 (实测约 60% CPU 数分钟写出 2 GB 日志) 不能对它做准入控制 版本识别不出按不支持处理
-core_backoff_ok() { # pid
+core_backoff_ok() { # pid  0 支持 1 版本过低 2 没有读到版本
     local _v _a _b _c
     _v=$("$PROC/$1/exe" version 2>/dev/null | sed -n 's/^sing-box version \([0-9][0-9.]*\).*/\1/p')
     IFS=. read -r _a _b _c <<EOV
 $_v
 EOV
-    _num "$_a" && _num "$_b" && _num "$_c" || return 1
+    _num "$_a" && _num "$_b" && _num "$_c" || return 2
     [ $((_a * 1000000 + _b * 1000 + _c)) -ge 1014002 ]
 }
 
 VKEY=
 VOK=no
-core_supported() { # 每个目标进程只查一次版本
-    if [ "$TKEY" != "$VKEY" ]; then
-        VKEY=$TKEY
-        if core_backoff_ok "$TPID"; then VOK=yes; else VOK=no; fi
-    fi
-    [ "$VOK" = yes ]
+VTRY=
+core_supported() { # 读到版本的结果按进程缓存 读不到 (内存紧张时可能发生) 隔 T_REPROBE 重试
+    [ "$TKEY" != "$VKEY" ] || { [ "$VOK" = yes ]; return; }
+    if [ "$VTRY" = "$TKEY" ] && [ $((NOW - VAT)) -lt "$T_REPROBE" ]; then return 1; fi
+    VTRY=$TKEY
+    VAT=$NOW
+    core_backoff_ok "$TPID"
+    case $? in
+        0) VKEY=$TKEY; VOK=yes; return 0 ;;
+        1) VKEY=$TKEY; VOK=no ;;
+    esac
+    return 1
 }
 
 SOFT=
@@ -385,6 +391,10 @@ cmd_run() {
             # 不支持的 Core 不改它的任何限制
             degrade core-no-backoff
             read_limits "$TPID"
+            UK=
+            RESV=0
+            LK=0
+            ORIG_SOFT=
             STATE=init
             _lastkey=
             CAPF=0

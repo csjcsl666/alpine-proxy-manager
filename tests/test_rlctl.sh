@@ -446,6 +446,13 @@ waitkv control degraded:core-no-backoff 3
 setver 1.14.2; setstart 7003
 waitkv control effective 5 && t_pass "换成 1.14.2 的新进程后生效" || t_fail "换版本后" "$(sget control)"
 stop_daemon
+# 版本一时读不到时按间隔重试 不永久降级
+rm -f "$RUN/orig" "$RUN/state"
+printf '#!/bin/sh\nexit 1\n' > "$PROC/$SB/exe"; setstart 7004
+APM_RL_T_REPROBE=20 start_daemon
+waitkv control degraded:core-no-backoff 3
 setver 1.14.6
+waitkv control effective 5 && t_pass "版本读取恢复后生效" || t_fail "没有重试" "$(sget control)"
+stop_daemon
 
 t_done

@@ -272,6 +272,11 @@ apm resource log
 
 ### 主动连接准入控制 (1.1.0 开发中 未发布)
 
+- 需要 sing-box 1.14.2 或更新 更早版本在连接被限制时会空转并快速写满日志 版本过低时保持观察 低内存机器默认的 1.13.21 属于此类 APM 不会自动更换 Core
+- 启用时同时写入 `GODEBUG=disablethp=1` 与 `GOGC=50` 下次启动 sing-box 时生效 APM 不自动重启
+- 降级到 1.0.0 之前先执行 `apm resource control observe` 与 `apm resource gc disable` 旧版安装脚本不认识这些设置 不会替你清理
+- 不保证永不内存耗尽 高吞吐时的 socket 缓冲和大量连接同时断开都可能超出控制范围
+
 - 默认观察 首次安装自动选择动态 升级后恢复动态 手动选择动态 全部从观察开始 启用主动控制必须执行 `apm resource control active` 并确认 或在 TUI 资源管理页选择对应入口
 - 主动控制已持久化的状态在每次启动时重新核对 prlimit 权限 Core 与控制器 条件不满足时状态显示降级 不会把配置里记录的主动当成已经生效
 - 控制器被强杀后 supervise 会重新拉起 supervise 本身也被强杀时 `apm resource release` 手动解除 停止服务时 stop_post 会恢复原始软限制
