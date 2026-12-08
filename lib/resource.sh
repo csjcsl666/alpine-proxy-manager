@@ -483,7 +483,7 @@ resource_help() {
         没有常驻进程，sing-box 下次启动生效
   关闭  停止守护，恢复 APM 改过的设置
 
-内存保护
+内存保护（低内存保护）
   与模式分开的可选项：调整 TCP 缓冲和 sshd 的
   OOM 优先级，修改前先预览并确认
   它与 Snell 菜单里的网络与进程保护是同一套机制
@@ -504,7 +504,7 @@ resource_help() {
 限制
   任何模式都不能保证不发生 OOM
   内存封顶只约束 Go 堆，不约束内核网络缓冲
-  低内存保护与主动控制尚未在各类真实服务器上充分验证
+  内存保护与主动控制尚未在各类真实服务器上充分验证
   不监控 CPU、重传率和连接数趋势
   资源管理只适配 sing-box
 
@@ -755,7 +755,7 @@ resource_protect_disable() {
     fi
     _res_set protection=off || { apm_err "无法写入 $(_res_conf)"; return 1; }
     _res_log protect-disable "user"
-    printf '系统级保护已关闭 不再推荐 Core 配置与运行状态没有改动\n'
+    printf '内存保护已关闭，Core 配置与运行状态没有改动\n'
 }
 
 # ---- 首次检测 与 APM 更新后的三选一 ----
@@ -893,21 +893,6 @@ resource_status_kv() {
         "$_mode" "$([ "$_mode" = dynamic ] && printf '%s' "$_eng")" "$_ctl" "$_st" "$_gc" "$_soft" "$_orig" "$_fds" "$_cap" "$_used" "$_lim" "$_hb" "$_ev" "$_tier" "${_env:-none}"
 }
 
-_res_control_text() { # 人类可读的主动控制行
-    local _ctl _st _soft _cap
-    _ctl=$(resource_status_kv | sed -n 's/^control=//p')
-    _st=$(resource_status_kv | sed -n 's/^state=//p')
-    case $_ctl in
-        off) printf '无' ;;
-        observe) printf '观察模式 (只观察与记录 不限制连接) 需要主动准入控制请执行 proxy-manager resource control active' ;;
-        effective) printf '已生效 (状态 %s) 通过调整 sing-box 的文件描述符软限制限制新连接 已建立的连接不受影响' "$_st"
-            [ "$(resource_status_kv | sed -n 's/^core_env=//p')" != pending ] || printf ' ! 内存回收参数要重启 sing-box 后才生效' ;;
-        stale) printf '! 控制器没有更新状态 限制可能仍在 请检查服务 或执行 proxy-manager resource release 解除限制' ;;
-        degraded:*) printf '! 降级 (%s) 主动控制没有真正生效 不提供保护 查看 proxy-manager resource control status' "${_ctl#degraded:}" ;;
-        *) printf '%s' "$_ctl" ;;
-    esac
-}
-
 _res_drop_debug_listen() {
     if _res_each_adapter config_refresh; then
         printf 'GC 辅助的调试监听已从 sing-box 配置移除 正在运行的 sing-box 要重启后才关闭该监听 APM 不会自动重启\n'
@@ -920,12 +905,12 @@ resource_release() {
     _snell_need_root || return 4
     _res_each_adapter dynamic_release || { apm_err "没有能恢复 sing-box 的原始文件描述符限制"; return 1; }
     _res_log release "manual"
-    printf '已把 sing-box 的文件描述符软限制恢复为原始值 (控制器如仍在运行 会按当前压力重新收紧 要彻底关闭请执行 proxy-manager resource control observe)\n'
+    printf '已解除当前连接限制\n控制器如仍在运行，之后可能按压力重新收紧\n彻底关闭：proxy-manager resource control observe\n'
 }
 
 # 启用主动连接准入控制前必须让用户看到的说明 (命令行与 TUI 共用)
 resource_control_notice() {
-    printf '主动连接准入控制说明：\n'
+    printf '主动连接控制说明：\n'
     printf '  按内存预算限制 sing-box 能打开的文件描述符\n'
     printf '  达到上限后新连接要等待，可能超时\n'
     printf '  已建立的连接不受影响，不杀连接，不重启 sing-box\n'
@@ -945,8 +930,10 @@ resource_control() {
     [ $# -eq 0 ] || shift
     case $_sub in
         status)
-            printf '主动控制：%s\n' "$(_res_control_text)"
-            resource_status_kv | sed 's/^/  /' ;;
+            RES_KV=$(resource_status_kv)
+            resource_scan_cores
+            case $(_res_kv control) in off) printf '连接控制：无（当前不是动态模式）\n' ;; *) _res_ctl_line ;; esac
+            printf '%s\n' "$RES_KV" | sed 's/^/  /' ;;
         observe)
             _snell_need_root || return 4
             [ "$(resource_mode)" = dynamic ] || { apm_err "当前不是动态资源管理模式"; return 1; }
@@ -987,7 +974,7 @@ resource_control() {
             _res_each_adapter dynamic_enable "$_gc" "$_port" || { printf '保持观察模式\n'; return 1; }
             _res_set control_engine=active "control_confirmed=$(date +%F 2>/dev/null)" || { apm_err "无法写入 $(_res_conf)"; _res_each_adapter dynamic_disable; return 1; }
             _res_log control "to active confirmed=yes"
-            printf '主动控制已启用 (已持久化 每次启动由控制器重新核对权限与依赖 条件不满足时状态显示降级)\n' ;;
+            printf '主动控制已启用并记住\n每次启动会重新核对条件，不满足时状态显示没有生效\n' ;;
         *) apm_err "用法: resource control [status | observe | active [--yes]]"; return 2 ;;
     esac
 }
@@ -1021,7 +1008,7 @@ resource_gc() {
                 _try=$((_try + 1))
             done
             [ -n "$_p" ] || { apm_err "没有找到可用的回环端口"; return 1; }
-            printf 'GC 辅助会在 sing-box 配置里启用调试监听 127.0.0.1:%s (只绑定回环 没有认证 包含 pprof 性能剖析与 GC 触发 本机任何用户都可访问) 需要重新加载或重启 sing-box 后才生效 APM 不会自动重启正在工作的代理服务\n' "$_p"
+            printf 'GC 辅助会在 sing-box 配置里启用调试监听 127.0.0.1:%s\n只绑定回环，没有认证，包含 pprof 与 GC 触发，本机任何用户都可访问\n重新加载或重启 sing-box 后生效，APM 不会自动重启\n' "$_p"
             _res_set gc=auto "dbg_port=$_p" || return 1
             _res_each_adapter config_refresh || { _res_set gc=off dbg_port= ; apm_err "配置没有写入 GC 辅助没有启用"; return 1; }
             if [ "$(resource_mode)" = dynamic ] && [ "$(resource_control_engine)" = active ]; then _res_each_adapter dynamic_reload auto "$_p" >/dev/null || apm_warn "控制器没有能重新载入设置"; fi

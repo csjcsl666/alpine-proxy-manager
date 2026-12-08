@@ -1036,7 +1036,7 @@ _tui_ecn_items() {
                 2) printf '%s|被动接受：只在对端请求时使用%s\n' "${_k#*:}" "$_mark" ;;
             esac
         done
-        if _o=$(ecn_saved); then printf 'restore|恢复切换前的原值（tcp_ecn=%s）\n' "$_o"
+        if _o=$(ecn_saved); then _n=$(ecn_mode_text "$_o"); printf 'restore|恢复切换前的原值（回到%s）\n' "${_n%%（*}"
         else printf 'restore|恢复切换前的原值（当前没有可恢复的值）\n'; fi
     fi
     printf 'detail|详细诊断\nhelp|帮助说明\n'
