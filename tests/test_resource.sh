@@ -761,7 +761,24 @@ mkdir -p "$A/sys/fs/cgroup/openrc.sshd" "$A/proc/self"
 mv "$A/sys/fs/cgroup/memory.events" "$A/sys/fs/cgroup/openrc.sshd/memory.events"
 printf '0::/openrc.sshd\n' > "$A/proc/self/cgroup"
 assert_contains "只读到当前资源组时如实标注范围" "$(resource_status 2>&1)" "可能不含 sing-box"
-mv "$A/sys/fs/cgroup/openrc.sshd/memory.events" "$A/sys/fs/cgroup/memory.events"
+# 数据源随 sing-box 组出现与消失时 基线不串用
+mv "$A/sys/fs/cgroup/openrc.sshd/memory.events" "$T_TMP/self.events"
+printf 'oom_kill 0\nmax 0\n' > "$A/sys/fs/cgroup/openrc.sshd/memory.events"
+mkdir -p "$A/sys/fs/cgroup/openrc.sing-box"
+printf 'oom_kill 4\nmax 0\n' > "$A/sys/fs/cgroup/openrc.sing-box/memory.events"
+rm -f "$(LAST)"
+resource_status >/dev/null 2>&1
+printf 'oom_kill 5\nmax 0\n' > "$A/sys/fs/cgroup/openrc.sing-box/memory.events"
+assert_contains "sing-box 组新增被提示" "$(resource_status 2>&1)" "新增 1 次 OOM"
+mv "$A/sys/fs/cgroup/openrc.sing-box" "$T_TMP/sbgroup"
+OUT=$(resource_status 2>&1)
+assert_not_contains "退回其他组时不比较" "$OUT" "次 OOM 终止，查看"
+resource_detail >/dev/null 2>&1
+mv "$T_TMP/sbgroup" "$A/sys/fs/cgroup/openrc.sing-box"
+OUT=$(resource_status 2>&1)
+assert_contains "回到原组后新增数仍准确" "$OUT" "新增 1 次 OOM"
+rm -rf "$A/sys/fs/cgroup/openrc.sing-box" "$A/sys/fs/cgroup/openrc.sshd"
+mv "$T_TMP/self.events" "$A/sys/fs/cgroup/memory.events"
 if [ "$(id -u)" != 0 ]; then
     chmod 000 "$A/etc/alpine-proxy-manager"
     OUT=$(APM_EUID=1000 resource_status 2>&1)

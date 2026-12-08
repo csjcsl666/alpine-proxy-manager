@@ -171,13 +171,17 @@ resource_scan_cores() {
 _res_cg() {
     local _root _p
     _root=$(env_path /sys/fs/cgroup)
+    RES_CG_FALLBACK=0
     if [ -r "$_root/memory.events" ]; then RES_CG=$_root; RES_SCOPE='系统或容器启动以来'; return 0; fi
     core_discover singbox >/dev/null 2>&1 || :
     if [ -n "${CF_PID:-}" ]; then
         _p=$(sed -n 's/^0:://p' "$(env_path "/proc/$CF_PID/cgroup")" 2>/dev/null | head -n 1)
         if [ -n "$_p" ] && [ -r "$_root$_p/memory.events" ]; then RES_CG=$_root$_p; RES_SCOPE='仅 sing-box 所在资源组'; return 0; fi
     fi
+    # sing-box 停止时仍读它的服务组 避免数据源随运行状态切换
+    if [ -r "$_root/openrc.sing-box/memory.events" ]; then RES_CG=$_root/openrc.sing-box; RES_SCOPE='仅 sing-box 所在资源组'; return 0; fi
     RES_CG=$(_lm_cg_dir) || return 1
+    RES_CG_FALLBACK=1
     RES_SCOPE='仅当前进程所在资源组，可能不含 sing-box'
 }
 
@@ -199,8 +203,16 @@ _res_read_last() {
     RES_LAST_OOM=
     RES_LAST_MAX=
     [ -f "$(_res_last)" ] || return 0
+    # 计数只在同一个资源组之间可比
+    _res_same_cg || return 0
     RES_LAST_OOM=$(kv_get "$(_res_last)" oom_kill)
     RES_LAST_MAX=$(kv_get "$(_res_last)" max)
+}
+
+_res_same_cg() {
+    local _c
+    _c=$(kv_get "$(_res_last)" cg)
+    [ -z "$_c" ] || [ "$_c" = "${RES_CG:-}" ]
 }
 
 # 资源状态 正常 警告 危险 依据只有两类有数据支持的信号 (见策略报告第 16.5 节)
@@ -233,6 +245,7 @@ _res_record() {
     _lm_write_kv "$(_res_last)" 600 <<EOS 2>/dev/null
 oom_kill=${RES_OOM:-0}
 max=${RES_MAX:-0}
+cg=${RES_CG:-}
 EOS
     return 0
 }
@@ -353,7 +366,8 @@ _res_ctl_line() {
             [ "$(_res_kv core_env)" != pending ] || printf '! 内存回收参数要重启 sing-box 后才生效\n' ;;
         stale) printf '! 连接控制：状态过期，限制可能仍在，请解除限制或关闭\n' ;;
         degraded:unexpected-controller)
-            printf '! 连接控制：状态不一致，控制服务仍在运行，连接可能仍受限\n' ;;
+            printf '! 连接控制：状态不一致，控制服务仍在运行，连接可能仍受限\n'
+            printf '! 停止它：apm resource control observe\n' ;;
         degraded:*)
             printf '! 连接控制：没有真正生效（%s）\n' "$(_res_degraded_text "${_ctl#degraded:}")" ;;
         *) printf '连接控制：未知\n' ;;
@@ -414,7 +428,11 @@ resource_status() {
     else
         printf '内存使用：未知\n'
     fi
-    if _psi=$(_res_psi avg10); then printf '当前压力：近 10 秒有 %s%% 的时间在等待内存\n' "$_psi"
+    RES_SCOPE=
+    _res_cg || :
+    if _psi=$(_res_psi avg10); then
+        printf '当前压力：近 10 秒有 %s%% 的时间在等待内存\n' "$_psi"
+        case $RES_SCOPE in 仅*) printf '  （压力与终止记录%s）\n' "$RES_SCOPE" ;; esac
     else printf '当前压力：无法读取\n'; fi
     _new=
     if _res_events && [ -n "$RES_OOM" ]; then
@@ -437,7 +455,7 @@ resource_status() {
     # 只建立或重置基线 新增提示保留到用户打开详细诊断
     _res_events || return 0
     _res_read_last
-    if [ -z "$RES_LAST_OOM" ] || [ "$RES_OOM" -lt "$RES_LAST_OOM" ] 2>/dev/null; then _res_record; fi
+    if [ ! -f "$(_res_last)" ] || { [ -n "$RES_LAST_OOM" ] && [ "$RES_OOM" -lt "$RES_LAST_OOM" ] 2>/dev/null; }; then _res_record; fi
     return 0
 }
 
@@ -482,6 +500,7 @@ resource_detail() {
     if _psi=$(_res_psi avg10); then printf '  内存压力 some：10 秒 %s%%，60 秒 %s%%，300 秒 %s%%\n' "$_psi" "$(_res_psi avg60)" "$(_res_psi avg300)"
     else printf '  内存压力：无法读取（需要 cgroup v2 的 memory.pressure）\n'; fi
     if _res_events; then
+        printf '  统计范围：%s\n' "$RES_SCOPE"
         printf '  累计事件：oom_kill %s 次，max %s 次（max 是触及上限的次数，包含正常的缓存回收）\n' "${RES_OOM:-0}" "${RES_MAX:-0}"
         _ev=$(resource_level)
         printf '  事件变化：%s\n' "$(_res_level_label "${_ev%%|*}")"
@@ -502,7 +521,8 @@ resource_detail() {
     printf '\n[操作记录]（%s，最后 8 条）\n' "$(_res_log_file)"
     if [ -r "$(_res_log_file)" ]; then tail -n 8 "$(_res_log_file)" | _res_wrap; else printf '  没有记录或读不到\n'; fi
     printf '\n更多网络与进程保护细节：apm lowmem detail\n'
-    if _res_events; then _res_record; fi
+    # 退回到当前进程组时不覆盖来自其他资源组的基线
+    if _res_events && { [ "$RES_CG_FALLBACK" = 0 ] || [ ! -f "$(_res_last)" ] || _res_same_cg; }; then _res_record; fi
     return 0
 }
 
@@ -533,7 +553,7 @@ resource_help() {
 术语
   OOM       内存耗尽时内核终止进程
   当前压力  最近 10 秒因等待内存而停顿的时间比例
-  累计次数  系统或容器启动以来的总数，不代表现在
+  累计次数  历史总数，不代表现在；范围写在数值旁
 
 限制
   任何模式都不能保证不发生 OOM
@@ -892,7 +912,7 @@ _res_uptime_cs() {
 }
 
 # 稳定契约 key=value 每行一个 键只增不改 未知键调用方忽略 (TUI 与后续需求只读这里 不解析日志)
-# control 取值 off observe effective degraded:<原因> stale   state 取值 none init limited pressure recovering settling unknown
+# control 取值 off observe effective degraded:<原因> stale unknown (读不到设置)   state 取值 none init limited pressure recovering settling unknown
 resource_status_kv() {
     local _mode _eng _ctl _st _kv _line _k _v _hb _now _gc _soft _orig _fds _cap _used _lim _ev _tier _env
     env_probe_memory
