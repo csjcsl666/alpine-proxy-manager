@@ -85,8 +85,7 @@ assert_eq "非数字" unknown "$(resource_tier abc)"
 assert_ok "64 需要保护" resource_tier_protects 64
 assert_ok "128 需要保护" resource_tier_protects 128
 assert_fail "256 只监控" resource_tier_protects 256
-assert_contains "256 档策略是监控优先" "$(resource_tier_policy 256)" "监控优先"
-assert_contains "128 档注明只有模拟" "$(resource_tier_policy 128)" "只有模拟"
+assert_not_contains "V110-002: 默认页不含研究与模拟备注" "$(resource_status 2>&1)" "模拟"
 pol_case() { assert_eq "$2" "$3" "$(resource_first_policy "$1")"; }
 pol_case $((60 * MIB - 1)) "59.999 MiB 小于 60 MiB 不启用" unsupported
 pol_case $((59 * MIB)) "59 MiB 不启用" unsupported
@@ -124,9 +123,9 @@ assert_eq "Snell 暂不支持" snell "$RES_UNSUPPORTED"
 assert_eq "sing-box 仍受支持" singbox "$RES_PRESENT"
 OUT=$(resource_status 2>&1)
 assert_contains "状态明确说 Snell 暂不支持" "$OUT" "暂不支持：Snell"
-assert_contains "说明不套用其他 Core 策略" "$OUT" "不会套用其他 Core 的策略"
-assert_contains "说明后续接入" "$OUT" "后续 1.x"
-assert_contains "诚实列出尚未实现的监控" "$OUT" "尚未实现的监控：CPU 使用率 文件描述符 TCP 重传率"
+assert_contains "说明只适配 sing-box" "$OUT" "资源管理只适配 sing-box"
+assert_not_contains "默认页不含开发计划" "$OUT" "后续"
+assert_contains "帮助里列出不监控的项目" "$(resource_help)" "不监控 CPU、重传率和连接数趋势"
 
 # ---- 首次安装 (Core 安装后的首次检测 只执行一次) ----
 APM_RESOURCE_AUTO=1
@@ -347,12 +346,13 @@ assert_eq "拒绝时没有改模式" unset "$(resource_mode)"
 OUT=$(resource_apply_mode fixed --yes 2>&1)
 assert_eq "64 MiB 静态成功" 0 $?
 assert_eq "64 MiB 封顶 40MiB" 40MiB "$(fixed_value)"
-assert_contains "说明下次启动生效且不重启" "$OUT" "下次启动时生效 不会自动重启"
+assert_contains "说明下次启动生效且不重启" "$OUT" "下次启动时生效，APM 不重启它"
 assert_eq "静态没有调用 lowmem 保护" 0 "$(stubcount enable)"
 assert_eq "模式 fixed" fixed "$(resource_mode)"
 assert_eq "静态下没有后台守护" 0 "$(ls "$LMDIR" | grep -c daemon)"
-assert_contains "静态状态页说明没有常驻进程" "$(resource_status 2>&1)" "静态模式不需要常驻进程"
-assert_contains "静态状态页显示封顶尚未在运行进程生效" "$(resource_status 2>&1)" "GOMEMLIMIT=40MiB"
+assert_contains "帮助说明静态没有常驻进程" "$(resource_help)" "没有常驻进程"
+assert_contains "静态状态页显示封顶数值与生效时机" "$(resource_status 2>&1)" "内存封顶：40 MiB"
+assert_contains "诊断页保留原始参数" "$(resource_detail 2>&1)" "GOMEMLIMIT=40MiB"
 # 静态 到 动态: 先移除封顶 再启动守护
 : > "$STUBLOG"
 OUT=$(resource_apply_mode dynamic 2>&1)
@@ -538,12 +538,15 @@ mkdir -p "$A/var/log"
 printf '2026-12-01T01:00:00 START cur=10\n2026-12-01T01:05:00 BEAT cur=11\n2026-12-01T02:00:00 OOM cur=60 新增_oom_kill=1\n' > "$A/var/log/apm-lowmem.log"
 OUT=$(resource_status 2>&1)
 assert_contains "状态页: 模式" "$OUT" "当前模式：动态资源管理"
-assert_contains "状态页: 内存档位与实际 MiB" "$OUT" "档位：128 MiB 档 (实际检测到 100 MiB"
+assert_contains "诊断页: 有效上限与归类" "$(resource_detail 2>&1)" "有效上限：100 MiB"
+assert_not_contains "状态页: 默认页不显示档位归类" "$OUT" "归类"
 assert_contains "状态页: 守护运行" "$OUT" "后台守护：运行中"
-assert_contains "状态页: 独立于 TUI" "$OUT" "独立于 TUI"
-assert_contains "状态页: 保护状态" "$OUT" "保护状态：未开启"
-assert_contains "状态页: 受支持的 Core" "$OUT" "受支持的 Core：singbox"
-assert_contains "状态页: 最近事件" "$OUT" "新增_oom_kill=1"
+assert_contains "状态页: 独立于本界面" "$OUT" "退出本界面后继续运行"
+assert_contains "状态页: 保护状态" "$OUT" "内存保护：未开启"
+assert_contains "状态页: 适用对象" "$OUT" "适用对象：sing-box"
+assert_not_contains "状态页: 默认页不堆原始记录" "$OUT" "新增_oom_kill"
+assert_contains "诊断页: 最近事件" "$(resource_detail 2>&1)" "新增_oom_kill=1"
+assert_not_contains "状态页: 没有 OOM 不写成正常" "$OUT" "正常"
 assert_not_contains "状态页: 心跳不当作事件" "$OUT" "BEAT"
 rm -f "$LMDIR/daemon"
 assert_contains "守护不在时如实显示" "$(resource_status 2>&1)" "后台守护：没有运行"
@@ -622,14 +625,15 @@ OUT=$(printf '7\n0\n0\n' | ( tui_run ) 2>&1)
 assert_contains "页面提供动态" "$OUT" "动态资源管理：后台观察守护"
 assert_contains "页面提供静态" "$OUT" "静态资源管理：固定比例"
 assert_contains "页面提供关闭" "$OUT" "关闭资源管理"
-assert_contains "页面显示档位" "$OUT" "档位：128 MiB"
+assert_contains "页面提供诊断与帮助入口" "$OUT" "详细诊断"
+assert_contains "页面提供帮助入口" "$OUT" "帮助说明"
 # 选择动态 (确认后应用)
 OUT=$(printf '7\n1\n\n\n0\n0\n' | ( tui_run ) 2>&1)
 assert_eq "TUI 选择动态" dynamic "$(resource_mode)"
-assert_contains "动态确认页说明" "$OUT" "常驻 约 1 MB 内存 不依赖 TUI"
+assert_contains "动态确认页说明" "$OUT" "常驻约 1 MB 内存，不依赖本界面"
 assert_ok "TUI 选择后守护在运行" _lm_daemon_running
 OUT=$(printf '7\n0\n0\n' | ( tui_run ) 2>&1)
-assert_contains "当前模式有标记" "$OUT" "动态资源管理（当前）"
+assert_contains "当前模式有标记" "$OUT" "后台观察守护，可选限制连接 [当前]"
 # 切到静态 先看计划 取消则不改
 OUT=$(printf '7\n2\nn\n0\n0\n' | ( tui_run ) 2>&1)
 assert_contains "静态确认页显示计划" "$OUT" "export GOMEMLIMIT="
@@ -678,7 +682,7 @@ OUT=$(printf '0\n' | ( tui_run ) 2>&1)
 assert_contains "只有 Snell 时主菜单仍有资源管理入口" "$OUT" "7. 资源管理"
 OUT=$(printf '7\n0\n0\n' | ( tui_run ) 2>&1)
 assert_contains "只有 Snell 时页面显示暂不支持" "$OUT" "暂不支持：Snell"
-assert_contains "只有 Snell 时显示没有受支持的 Core" "$OUT" "受支持的 Core：没有"
+assert_contains "只有 Snell 时显示没有受支持的 Core" "$OUT" "适用对象：没有受支持的 Core"
 
 # ---- 生命周期: 多次打开关闭 TUI 没有遗留进程 ----
 ready z1 100
@@ -708,4 +712,39 @@ kids
 assert_eq "对照: 遗留一个 sleep 时能检出" 1 "$KIDS_N"
 kill "$SLP" 2>/dev/null
 wait "$SLP" 2>/dev/null
+# ---- V110-002: 三层信息与状态准确性 ----
+ready v1 122
+resource_apply_mode dynamic --yes >/dev/null 2>&1
+setevents 0 0
+resource_status >/dev/null 2>&1
+setevents 2 0
+OUT=$(resource_status 2>&1)
+assert_contains "累计次数写明起点" "$OUT" "OOM 累计 2 次（系统或容器启动以来）"
+assert_contains "新增与累计分开" "$OUT" "上次查看后新增 2 次"
+OUT=$(resource_status 2>&1)
+assert_not_contains "没有新增时不再提示" "$OUT" "上次查看后新增"
+assert_contains "读不到压力时不当作零" "$OUT" "当前压力：无法读取"
+D=$(dirname "$(_lm_cg_dir)/memory.events")
+printf 'some avg10=3.50 avg60=1.00 avg300=0.20 total=1\nfull avg10=9.00 avg60=0.00 avg300=0.00 total=0\n' > "$D/memory.pressure"
+assert_contains "读到压力时给出数值" "$(resource_status 2>&1)" "近 10 秒有 3.50% 的时间在等待内存"
+assert_contains "诊断页给出三个窗口" "$(resource_detail 2>&1)" "60 秒 1.00%"
+OUT=$(resource_status 2>&1)
+assert_ok "默认页不超过 14 行" test "$(printf '%s\n' "$OUT" | wc -l)" -le 14
+for w in cgroup oom_kill GOMEMLIMIT 归类 schema; do
+    assert_not_contains "默认页不出现 $w" "$OUT" "$w"
+done
+assert_contains "命令行默认页指向诊断与帮助" "$("$PM" resource status 2>&1)" "apm resource detail"
+assert_contains "命令行 detail 可用" "$("$PM" resource detail 2>&1)" "[控制器状态]"
+assert_contains "命令行 help 可用" "$("$PM" resource help 2>&1)" "任何模式都不能保证不发生 OOM"
+assert_contains "稳定契约不变: kv 仍可用" "$("$PM" resource status --kv 2>&1)" "schema=1"
+OUT=$(printf '7\n' | ( tui_run ) 2>&1)
+N=$(printf '%s\n' "$OUT" | awk '/^ 资源管理$/ { f = 1 } f' | awk '/^请选择/ { print NR; exit }')
+assert_ok "TUI 资源页含菜单不超过 25 行" test "${N:-99}" -le 24
+N=0
+for item in detail help; do
+    NUM=$(printf '%s\n' "$OUT" | awk '/^ 资源管理$/ { f = 1 } f' | sed -n "s/^\([0-9]*\)\. $([ $item = detail ] && printf 详细诊断 || printf 帮助说明)\$/\1/p" | head -n 1)
+    R=$(printf '7\n%s\n\n0\n0\n' "$NUM" | ( tui_run ) 2>&1)
+    assert_contains "TUI $item 入口可进入" "$R" "$([ $item = detail ] && printf '[控制器状态]' || printf '三种模式')"
+done
+resource_apply_mode off >/dev/null 2>&1
 t_done

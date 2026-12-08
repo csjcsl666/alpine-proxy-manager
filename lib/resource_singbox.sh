@@ -111,6 +111,25 @@ resource_adapter_singbox_fixed_state() {
     fi
 }
 
+# 默认页用的一行摘要 完整参数见 fixed_state
+resource_adapter_singbox_fixed_brief() {
+    local _f _v _env
+    _f=$(_rsb_confd)
+    if ! { [ -f "$_f" ] && grep -qxF "$RSB_BEGIN" "$_f"; }; then
+        printf '! 内存封顶：没有写入，静态模式当前不限制任何资源\n'
+        return 0
+    fi
+    _v=$(sed -n 's/^export GOMEMLIMIT=//p' "$_f" | head -n 1)
+    core_discover singbox
+    if [ -n "${CF_PID:-}" ] && [ -r "$(env_path "/proc/$CF_PID/environ")" ]; then
+        _env=$(tr '\0' '\n' < "$(env_path "/proc/$CF_PID/environ")" 2>/dev/null | sed -n 's/^GOMEMLIMIT=//p' | head -n 1)
+        if [ "$_env" = "$_v" ]; then printf '内存封顶：%s MiB，已应用（实验性）\n' "${_v%MiB}"
+        else printf '! 内存封顶：%s MiB，重启 sing-box 后才应用（实验性）\n' "${_v%MiB}"; fi
+    else
+        printf '内存封顶：%s MiB，sing-box 下次启动应用（实验性）\n' "${_v%MiB}"
+    fi
+}
+
 # ---- 动态主动控制的 Core 运行参数 (V110-001) ----
 # 只在用户确认启用主动控制后写入 /etc/conf.d/sing-box 的独立标记块 关闭 切换模式 卸载时移除
 #   GODEBUG=disablethp=1  Go 堆不使用透明大页 只影响 sing-box 进程 不改系统 THP 设置
@@ -251,10 +270,22 @@ EOV
     [ $((_a * 1000000 + _b * 1000 + _c)) -ge 1014002 ]
 }
 
+# 主动控制在本机明显不可用时给出简短原因 可用时没有输出 门槛与 prereq 一致 权限只能在启用时探测
+resource_adapter_singbox_dynamic_blocker() {
+    env_probe_memory
+    if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ] && [ "$ENV_MEM_LIMIT" -le $((96 * 1048576)) ]; then
+        printf '内存上限不超过 96 MiB'
+    elif ! _rsb_core_backoff_ok; then
+        printf '需要 sing-box 1.14.2 或更新'
+    elif ! command -v prlimit >/dev/null 2>&1; then
+        printf '缺少 prlimit'
+    fi
+}
+
 resource_adapter_singbox_dynamic_prereq() {
     env_probe_memory
     if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ] && [ "$ENV_MEM_LIMIT" -le $((96 * 1048576)) ]; then
-        apm_err "内存上限 $((ENV_MEM_LIMIT / 1048576)) MiB 不超过 96 MiB 主动控制在这一档的实测不达标 保持观察模式"
+        apm_err "内存上限 $((ENV_MEM_LIMIT / 1048576)) MiB 不超过 96 MiB 这个档位不支持主动控制 保持观察模式"
         return 1
     fi
     _rsb_core_backoff_ok || {

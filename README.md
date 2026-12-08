@@ -241,10 +241,14 @@ apm lowmem disable                       # 恢复原值 删除服务与设置文
 
 ## 资源管理
 
+TUI 与命令行分三层 默认页只显示日常状态和需要关注的项 详细诊断与帮助说明按需进入
+
 APM 自身的系统级功能 主菜单一级入口 `资源管理` 不属于任何 Core 命令 任何 Core 安装成功后都做一次首次检测 没有适配层的 Core (目前是 Snell) 页面明确显示暂不支持
 
 ```sh
-apm resource status [--kv]              # 当前模式 有效内存与档位 守护是否运行 最近事件 --kv 输出稳定的 key=value 状态 键只增不改含义
+apm resource status [--kv]              # 日常状态 模式 守护与连接控制 内存使用 当前压力 OOM 记录 --kv 输出稳定的 key=value 状态 键只增不改含义
+apm resource detail                     # 详细诊断 字节级上限与来源 cgroup 事件 内存压力 控制器状态 守护记录与操作记录
+apm resource help                       # 模式 术语 适用条件与限制
 apm resource mode dynamic|fixed|off     # 切换模式 (fixed 即静态) 先安全停止并恢复旧模式 再应用新模式
 apm resource choose                     # 一次性初始选择 (首次安装后)
 apm resource recover                    # 切换被中断时恢复

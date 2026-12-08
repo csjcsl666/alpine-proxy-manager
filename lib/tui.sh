@@ -1831,15 +1831,15 @@ _tui_res_select() { # dynamic|fixed|off
     case $1 in
         dynamic)
             _tui_header "选择：动态资源管理"
-            printf '将安装并启动后台观察守护 (OpenRC 服务 apm-lowmem 常驻 约 1 MB 内存 不依赖 TUI)\n只观察与记录 OOM 事件 不修改 TCP 缓冲与 sshd 分数 不杀连接 不重启 Core 不限制连接数\n没有证据证明它能防止 OOM 它提供的是证据与预警\n' ;;
+            printf '将启动后台观察守护（常驻约 1 MB 内存，不依赖本界面）\n只记录内存事件，不改系统参数，不限制连接，不重启 Core\n它不能保证避免内存耗尽\n' ;;
         fixed)
             _tui_header "选择：静态资源管理（固定比例）"
             printf '将要修改的内容：\n'
             _res_fixed_plan
-            printf '这是实验性参数 不是最佳值或安全上限 没有后台进程\n' ;;
+            printf '实验性参数，不是安全上限；没有后台进程\n' ;;
         off)
             _tui_header "关闭资源管理"
-            printf '将停止后台观察守护 移除内存封顶 恢复 APM 修改过的设置 (不覆盖你之后改过的值)\n选择会被记住 重启与重装 Core 都不会自动重新开启 Core 配置与运行状态不受影响\n' ;;
+            printf '将停止后台守护，移除内存封顶，恢复 APM 改过的设置\n不覆盖你之后改过的值，Core 配置与运行状态不受影响\n选择会被记住，重启和重装 Core 不会自动开启\n' ;;
     esac
     if [ "$1" != off ] && [ "$(resource_first_policy "${ENV_MEM_LIMIT:-0}")" = unsupported ]; then
         printf '\n'
@@ -1861,10 +1861,10 @@ _tui_res_items() {
     _m=$(resource_mode)
     for _k in dynamic fixed off; do
         _mark=
-        [ "$_k" != "$_m" ] || _mark="（当前）"
+        [ "$_k" != "$_m" ] || _mark=" [当前]"
         case $_k in
-            dynamic) printf 'dynamic|动态资源管理%s：后台观察守护，只观察与记录\n' "$_mark" ;;
-            fixed) printf 'fixed|静态资源管理%s：固定比例，实验性，sing-box 下次启动生效\n' "$_mark" ;;
+            dynamic) printf 'dynamic|动态资源管理：后台观察守护，可选限制连接%s\n' "$_mark" ;;
+            fixed) printf 'fixed|静态资源管理：固定比例内存封顶（实验性）%s\n' "$_mark" ;;
             off) printf 'off|关闭资源管理%s\n' "$_mark" ;;
         esac
     done
@@ -1884,46 +1884,57 @@ tui_resource_choose() {
 }
 
 tui_resource_menu() {
-    local _items _p
+    local _items _p _blk
     while :; do
         _tui_clear
         _tui_header "资源管理"
         _tui_do resource_status
-        printf '%s\n' "$TUI_OUT"
         printf '\n'
         env_probe_memory 2>/dev/null
         _items=$(_tui_res_items)
         _p=$(resource_protection)
         if [ "$_p" = on ]; then
             _items="$_items
-poff|关闭系统级保护（恢复 APM 修改过的参数，不覆盖你之后改过的值）"
+poff|关闭内存保护（恢复 APM 改过的参数）"
         elif [ "$(resource_mode)" = dynamic ] || [ "$(resource_mode)" = fixed ]; then
             _items="$_items
-pon|开启低内存保护（先显示具体变更，确认后才修改系统参数）"
+pon|开启内存保护（先预览变更，确认后修改）"
         fi
         if [ -n "$(_res_get switching 2>/dev/null)" ]; then
             _items="$_items
-rec|恢复被中断的模式切换（清理专属改动，回到尚未选择）"
+rec|恢复被中断的模式切换（回到尚未选择）"
         fi
         if [ "$(resource_mode)" = dynamic ]; then
             if [ "$(resource_control_engine)" = active ]; then
                 _items="$_items
-cobs|关闭主动连接准入控制（停止控制器并恢复原始限制，回到观察）
-crel|手动解除当前连接限制（控制器仍在运行时会按压力重新接管）"
+cobs|关闭主动连接控制（恢复原限制，回到只观察）
+crel|解除当前连接限制（控制器之后可能重新收紧）"
             else
-                _items="$_items
-cact|启用主动连接准入控制（可能限制新连接，先显示说明，确认后才启用）"
+                resource_scan_cores
+                _blk=$(_res_first_adapter dynamic_blocker 2>/dev/null) || _blk=
+                if [ -n "$_blk" ]; then
+                    _items="$_items
+cact|启用主动连接控制（本机不可用）"
+                else
+                    _items="$_items
+cact|启用主动连接控制（可能限制新连接，先看说明）"
+                fi
             fi
         fi
+        _items="$_items
+detail|详细诊断
+help|帮助说明"
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
+            detail) _tui_clear; _tui_header "资源管理 · 详细诊断"; _tui_report "资源管理 · 详细诊断" resource_detail ;;
+            help) _tui_clear; _tui_header "资源管理 · 帮助说明"; _tui_report "资源管理 · 帮助说明" resource_help ;;
             dynamic|fixed|off) _tui_res_select "$TUI_KEY" ;;
             rec) _tui_need_root || continue; _tui_clear; _tui_header "恢复"; _tui_do resource_recover; _tui_page ;;
             pon)
                 _tui_need_root || continue
                 _tui_clear
-                _tui_header "开启低内存保护"
+                _tui_header "开启内存保护"
                 _tui_do resource_protect_plan
                 printf '%s\n\n' "$TUI_OUT"
                 # 确认走统一的 tui_confirm (项目约定 回车即同意) 变更内容已经完整显示在上面 之后可随时恢复
@@ -1933,21 +1944,28 @@ cact|启用主动连接准入控制（可能限制新连接，先显示说明，
                     _tui_page
                 fi
                 ;;
-            poff) _tui_need_root || continue; _tui_clear; _tui_header "关闭系统级保护"; _tui_do resource_protect_disable; _tui_page ;;
+            poff) _tui_need_root || continue; _tui_clear; _tui_header "关闭内存保护"; _tui_do resource_protect_disable; _tui_page ;;
             cact)
                 _tui_need_root || continue
                 _tui_clear
-                _tui_header "启用主动连接准入控制"
+                _tui_header "启用主动连接控制"
+                resource_scan_cores
+                _blk=$(_res_first_adapter dynamic_blocker 2>/dev/null) || _blk=
+                if [ -n "$_blk" ]; then
+                    printf '本机不可启用：%s\n保持只观察\n' "$_blk"
+                    _tui_wait
+                    continue
+                fi
                 _tui_do resource_control_notice
                 printf '%s\n\n' "$TUI_OUT"
                 # 只有用户在这里明确确认才会启用 自动选择 升级 重启都不会走到这里
-                if tui_confirm "确认启用主动连接准入控制？"; then
+                if tui_confirm "确认启用主动连接控制？"; then
                     _tui_do resource_control active --yes
                     printf '%s\n' "$TUI_OUT"
                     _tui_page
                 fi
                 ;;
-            cobs) _tui_need_root || continue; _tui_clear; _tui_header "关闭主动连接准入控制"; _tui_do resource_control observe; printf '%s\n' "$TUI_OUT"; _tui_page ;;
+            cobs) _tui_need_root || continue; _tui_clear; _tui_header "关闭主动连接控制"; _tui_do resource_control observe; printf '%s\n' "$TUI_OUT"; _tui_page ;;
             crel) _tui_need_root || continue; _tui_clear; _tui_header "手动解除连接限制"; _tui_do resource_release; printf '%s\n' "$TUI_OUT"; _tui_page ;;
         esac
         [ "${TUI_EOF:-0}" != 1 ] || return 0

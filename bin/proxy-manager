@@ -83,6 +83,7 @@ usage() {
   snell export info [--secret] | show [--secret] | secret   Snell 客户端信息 info 按需查询公网 IP 不需要先设置客户端连接地址 show 使用已设置的客户端连接地址 secret 显示 PSK --secret 在连接信息里直接给出 PSK
   lowmem status | detail | log [N]   网络与进程保护 (低内存环境, 针对 Snell, 默认关闭) 实时检测结果与各项是否生效 取证记录
   resource status [--kv] | resource log           资源管理 (APM 自身功能 首次安装时 60 到 128 MiB 自动开启动态 128 MiB 及以上由你选择 可随时切换或关闭并持久记录)
+  resource detail | resource help                 详细诊断与帮助说明
   resource mode dynamic|fixed|off [--yes]         动态 (只观察与记录) 静态 (GOMEMLIMIT 实验性) 关闭
   resource control status|observe|active [--yes]  动态模式的主动连接准入控制 默认观察 需要明确确认才启用
   resource release | resource gc status|enable|disable   手动解除限制 GC 辅助 (回环调试监听 默认关闭)

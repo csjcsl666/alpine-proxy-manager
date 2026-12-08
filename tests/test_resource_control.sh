@@ -127,7 +127,7 @@ assert_contains "拒绝时说明需要明确确认" "$OUT" "需要明确确认"
 assert_eq "拒绝后仍 observe" observe "$(resource_control_engine)"
 assert_eq "拒绝后没有控制器" 0 "$(rlcount enable)"
 OUT=$(resource_control active --yes 2>&1)
-assert_contains "确认前先告知会限制新连接" "$OUT" "新连接会排队"
+assert_contains "确认前先告知会限制新连接" "$OUT" "新连接要等待"
 assert_contains "告知已建立连接不受影响" "$OUT" "已建立的连接不受影响"
 assert_contains "告知 prlimit 依赖" "$OUT" "util-linux-misc"
 assert_eq "确认后引擎 active" active "$(resource_control_engine)"
