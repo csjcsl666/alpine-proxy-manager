@@ -1,26 +1,40 @@
 # 更新记录
 
-## v1.1.0-dev (未发布 V110-001 开发中)
+## v1.1.0 (2026-12-08)
 
-- V110-002 资源管理页分为日常状态 详细诊断 帮助说明三层 新增 resource detail 与 resource help status --kv 契约不变
-- V110-002 默认页移除档位策略 模拟结论 开发计划和原始守护记录 新增当前内存压力读数 不再因为没有 OOM 记录显示为正常
-- V110-004 资源管理与 ECN 页面统一字段排列 当前项标记 三层入口 新增 80 列与窄终端的真实终端测试
-- V110-003 ECN 页分为日常状态 详细诊断 帮助说明三层 新增 ecn detail 与 ecn help 当前模式标记 读不到与内核不支持不再混同
-- V110-002 内存保护按实际生效项显示 主动连接控制在本机不可启用时直接说明原因
-- V110-005-01 sing-box 管理页与状态、诊断仅显示实际 Core 版本 更新入口继续按有效内存给出推荐版本
-- V110-005-02 Shadowsocks 添加与修改提供加密方式列表 支持方向键、回车、数字键及编号回退 内核无 IPv6 的提示保留在选择页
+资源管理
 
-- 动态资源管理新增主动连接准入控制 引擎分观察与主动 任何自动流程只得到观察 主动必须由用户明确确认
-- 控制器 lib/rlctl-daemon.sh 以 sing-box 用户运行 用 prlimit 调整 RLIMIT_NOFILE soft 只收紧加受速率限制的放宽 压力判定为高水位且仍在增长或极高水位 空载基线只在连接退光时测量
-- 新增 resource status --kv 稳定契约 resource control resource release resource gc 与 TUI 资源页最小入口
-- GC 辅助默认关闭 启用只写只绑定回环的调试监听 不自动重启
-- resource.conf 升级为 schema 3 旧版本读取忽略新键 缺少 control_engine 一律视为观察
-- 启用主动控制时同时为 sing-box 写入 GODEBUG=disablethp=1 与 GOGC=50 (/etc/conf.d/sing-box 独立标记块) 下次启动生效 不自动重启 关闭 切换模式 卸载时移除 管理员已设置的同名变量不覆盖 status --kv 新增 core_env (none applied pending unknown)
-- 内存上限不超过 96 MiB 时不提供主动控制 只观察 64 MiB 沙盒实测中过载日志与正常连接拒绝不达标
-- 主动控制要求 sing-box 1.14.2 或更新 更早版本在文件描述符被限制时 accept 不退避 会空转并快速写满日志 版本过低或无法识别时保持观察模式 控制器对这类进程只报告降级 degraded:core-no-backoff 不改限制 120 MiB 以下默认的 1.13.21 因此只能观察
-- 容量与稳定性数据全部来自受限 cgroup 沙盒 不是支持的连接数 不保证永不内存耗尽 高吞吐时的 socket 缓冲与大批连接同时断开仍可能超出控制范围
-- 未发布 未打 tag
-- 技术文档提交 b772ab7 (software-dev-notes alpine-proxy-manager) 含实现与测试报告 沙盒 A1 到 A9 与 hk-yd 实机证据 部分判据未达标 见报告第 3 节与第 7 节
+- 动态资源管理新增主动连接控制 默认只观察 只有用户明确确认才启用 任何自动流程都不会替用户开启
+- 主动控制按内存预算调整 sing-box 的文件描述符软限制 超出预算的新连接要等待 已建立的连接不受影响 不杀连接 不重启
+- 启用条件 内存上限大于 96 MiB sing-box 1.14.2 或更新 有 prlimit 与权限 不满足时保持只观察并说明原因
+- 启用时为 sing-box 写入 GODEBUG=disablethp=1 与 GOGC=50 下次启动生效 关闭 切换模式 卸载时移除 不覆盖管理员设置
+- 新增 resource control resource release resource gc 与 resource status --kv 稳定状态契约 GC 辅助默认关闭
+- 资源管理页分为日常状态 详细诊断 帮助说明三层 新增 resource detail 与 resource help
+- 默认页显示当前内存压力与 OOM 记录的统计范围 不再因为没有 OOM 记录显示为正常 非 root 读不到设置时如实说明
+
+ECN 管理
+
+- ECN 页分为日常状态 详细诊断 帮助说明三层 新增 ecn detail 与 ecn help 标记当前模式
+- 读不到取值与内核不支持分开显示 切换前原值为 3 到 5 时可以原样恢复
+
+sing-box
+
+- 管理页与状态 诊断只显示实际安装的 Core 版本
+- Shadowsocks 添加与修改使用加密方式列表 支持方向键 数字键 回车 Esc 受限终端回退编号输入
+
+兼容性
+
+- resource.conf 为 schema 3 旧版本忽略新键 缺少 control_engine 一律视为只观察
+- resource status 与 ecn status 的中文输出格式改变 脚本应使用 resource status --kv
+- 降级到 1.0.0 前先执行 apm resource control observe 与 apm resource gc disable
+- 从 1.0.0 升级不重启 Snell 与 sing-box 不改写已有实例
+
+已知限制
+
+- 容量与稳定性数据来自受限 cgroup 沙盒 不是支持的连接数 不保证不发生内存耗尽
+- 主动控制没有在真实服务器上长时间运行验证
+- 64 MiB 及 96 MiB 以下档位只提供观察
+- 宿主机上读不到整体内存事件时 终止记录只覆盖页面标明的资源组
 
 ## v1.0.0 (2026-12-02)
 
