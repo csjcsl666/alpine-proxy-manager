@@ -748,8 +748,8 @@ _tui_choose_arrows() { # ITEMS INDEX TITLE
         _tui_clear
         printf '%s\n\n' "$3"
         printf '%s\n' "$1" | awk -v selected="$_index" '
-            { printf "%s %s\n", (NR == selected ? ">" : " "), substr($0, index($0, "|") + 1) }'
-        printf '\n↑/↓ 移动  Enter 确认  Esc 返回\n'
+            { printf "%s %d. %s\n", (NR == selected ? ">" : " "), NR, substr($0, index($0, "|") + 1) }'
+        printf '\n↑/↓ 或数字移动  Enter 确认  Esc 返回\n'
         while :; do
             _tui_getbyte
             case $TUI_K in
@@ -773,6 +773,10 @@ _tui_choose_arrows() { # ITEMS INDEX TITLE
                         *) _tui_key_drain ;;
                     esac
                     ;;
+                30) _tui_key_drain; break 2 ;;
+                3[1-9])
+                    # 数字只移动焦点 仍由 Enter 确认 避免被丢弃后误选默认项
+                    if [ "${TUI_K#3}" -le "$_count" ]; then _index=${TUI_K#3}; break; fi ;;
                 *) _tui_key_drain ;;
             esac
         done
@@ -3290,10 +3294,12 @@ _tui_sb_managed() {
 }
 
 # 安装和修改复用 CLI 白名单与默认值 选中的 method 在 TUI_KEY
-_tui_ss_choose_method() { # add | edit [CURRENT]
+_tui_ss_choose_method() { # add [提示] | edit [CURRENT]
     local _title _initial _index _n _items _m _label TUI_ONEKEY
     _initial=$SB_SS_DEFAULT_METHOD
     _title='选择 Shadowsocks 加密方式'
+    if [ "$1" = add ] && [ -n "${2:-}" ]; then _title="$2
+$_title"; fi
     if [ "$1" = edit ]; then
         if _sb_ss_method_valid "${2:-}"; then
             _initial=$2
@@ -3325,17 +3331,19 @@ _tui_ss_choose_method() { # add | edit [CURRENT]
 }
 
 _tui_add_instance() { # 协议
-    local _t _port _sni _pw _uuid _cc _prompt _input_mode
+    local _t _port _sni _pw _uuid _cc _prompt _input_mode _note
     _t=$1
     _tui_sb_managed || return 0
     _tui_need_root || return 0
     set --
+    _note=
     tui_ask "监听端口（留空随机选择）："
     [ -z "$TUI_IN" ] || set -- "$@" --port "$TUI_IN"
     # 默认监听 :: (IPv4 与 IPv6); 内核没有启用 IPv6 时 (ipv6.disable=1, /proc/net/if_inet6 不存在) 建不了 IPv6 套接字, 只监听 IPv4
     # 只看内核能力, 不看服务器有没有公网 IPv6 地址; 不修改任何 IPv6 设置
     if [ ! -e "$(env_path /proc/net/if_inet6)" ]; then
-        printf '提示：内核没有启用 IPv6，实例只监听 IPv4\n'
+        _note='提示：内核没有启用 IPv6，实例只监听 IPv4'
+        printf '%s\n' "$_note"
         set -- "$@" --listen 0.0.0.0
     fi
     case $_t in
@@ -3363,10 +3371,11 @@ _tui_add_instance() { # 协议
     _prompt='密码或密钥（留空自动生成）：'
     _input_mode=
     if [ "$_t" = shadowsocks ]; then
-        _tui_ss_choose_method add || return 0
+        # 选择器会清屏 提示并入标题
+        _tui_ss_choose_method add "$_note" || return 0
         set -- "$@" --method "$TUI_KEY"
         _input_mode=require-input
-        _prompt="$TUI_KEY 密钥（$(_sb_secret_hint "$(_sb_secret_kind shadowsocks "$TUI_KEY")")，留空自动生成）："
+        _prompt="$TUI_KEY 密钥（$(_sb_secret_hint "$(_sb_secret_kind shadowsocks "$TUI_KEY")")，留空自动生成，Ctrl-D 取消）："
     fi
     tui_read_secret "$_prompt" "$_input_mode" || { _tui_wait; return 0; }
     _pw=$TUI_SECRET

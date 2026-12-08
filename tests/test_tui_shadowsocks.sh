@@ -80,22 +80,29 @@ EOF_DRIVER
         shift 2
         send "$@"
     }
+    V6=$A/proc/net/if_inet6
+    HAD6=0
+    if [ -e "$V6" ]; then HAD6=1; mv "$V6" "$V6.off"; fi
     tmux new-session -d -s "$TS" -x 100 -y 28 "sh $DRV"
     t_own_tmux "$TS"
     step "PTY 进入主页" "请选择：" 2 Enter
     step "PTY 进入 sing-box" "1. 添加实例" 1 Enter
     step "PTY 显示协议列表" "4. Shadowsocks" 4 Enter
     step "PTY 等待安装端口" "监听端口（留空随机选择）" 2 1 6 0 0 Enter
-    assert_ok "PTY 安装默认焦点" seen "> $SB_SS_DEFAULT_METHOD（默认）"
+    assert_ok "PTY 安装默认焦点" seen "> 1. $SB_SS_DEFAULT_METHOD（默认）"
     assert_methods "PTY 安装列表" "$(cap)"
+    assert_ok "PTY 无 IPv6 提示在选择页仍可见" seen "内核没有启用 IPv6，实例只监听 IPv4"
+    [ "$HAD6" != 1 ] || mv "$V6.off" "$V6"
     send Escape
     step "PTY 安装 Esc 回到管理页" "1. 添加实例" 1 Enter
     assert_eq "PTY 安装 Esc 不写入" "$B" "$(snapshot)"
     step "PTY 重新进入 Shadowsocks 添加" "4. Shadowsocks" 4 Enter
     step "PTY 重新输入安装端口" "监听端口（留空随机选择）" 2 1 6 0 0 Enter
+    step "PTY 数字键移动焦点" "Esc 返回" 3
+    step "PTY 数字 3 选中第三项" "> 3. 2022-blake3-chacha20-poly1305" 1
     step "PTY Down 选中第二项" "Esc 返回" Down
-    step "PTY 当前焦点为第二项" "> 2022-blake3-aes-256-gcm" Up
-    step "PTY Up 回到默认项" "> $SB_SS_DEFAULT_METHOD（默认）" Down Enter
+    step "PTY 当前焦点为第二项" "> 2. 2022-blake3-aes-256-gcm" Up
+    step "PTY Up 回到默认项" "> 1. $SB_SS_DEFAULT_METHOD（默认）" Down Enter
     step "PTY Enter 接续 32 字节密钥" "32 字节密钥" "$K32" Enter
     assert_ok "PTY 安装成功" seen "已添加实例 Shadowsocks-01"
     step "PTY 安装结果可阅读" "按回车返回" Enter
@@ -105,19 +112,19 @@ EOF_DRIVER
     R=$(count_calls restart)
     step "PTY 回到 sing-box 管理" "1. 管理 Shadowsocks-01" 1 Enter
     step "PTY 进入已有实例" "3. 修改 method 与密钥" 3 Enter
-    assert_ok "PTY 修改默认焦点为当前方式" seen "> 2022-blake3-aes-256-gcm（当前配置）"
+    assert_ok "PTY 修改默认焦点为当前方式" seen "> 2. 2022-blake3-aes-256-gcm（当前配置）"
     assert_methods "PTY 修改列表" "$(cap)"
     send Escape
     assert_ok "PTY Esc 回到实例页" seen "3. 修改 method 与密钥"
     assert_eq "Esc 取消没有写入" "$B" "$(snapshot)"
     send 3 Enter
-    step "PTY 回车确认原方式" "> 2022-blake3-aes-256-gcm（当前配置）" Enter
+    step "PTY 回车确认原方式" "> 2. 2022-blake3-aes-256-gcm（当前配置）" Enter
     step "PTY 提供保留现有密钥" "0. 保留现有密钥并返回" 0 Enter
     step "PTY 保留后回到实例页" "3. 修改 method 与密钥" 3 Enter
     assert_eq "保留原方式和密钥没有写入" "$B" "$(snapshot)"
     assert_eq "取消与保留均未触发重启" "$R" "$(count_calls restart)"
-    step "PTY 从当前方式上移" "> 2022-blake3-aes-256-gcm（当前配置）" Up
-    step "PTY 改选 16 字节方式" "> $SB_SS_DEFAULT_METHOD" Enter
+    step "PTY 从当前方式上移" "> 2. 2022-blake3-aes-256-gcm（当前配置）" Up
+    step "PTY 改选 16 字节方式" "> 1. $SB_SS_DEFAULT_METHOD" Enter
     step "PTY 使用与原方式不同长度的新密钥" "16 字节密钥" "$K16" Enter
     assert_ok "PTY 修改完成" seen "method 已更新为"
     step "PTY 修改结果可阅读" "按回车返回" Enter
