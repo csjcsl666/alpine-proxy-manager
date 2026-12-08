@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# shellcheck disable=SC2329,SC2034  # 桩函数与变量由被测代码间接使用
+# shellcheck disable=SC2329,SC2317,SC2034  # 桩函数与变量由被测代码间接使用
 # V110-001 主动控制写入的 sing-box 运行参数块: 写入 合并 不覆盖管理员设置 移除 状态 以及启用 关闭 卸载路径
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/lib.sh"

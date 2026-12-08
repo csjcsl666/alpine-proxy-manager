@@ -1,4 +1,5 @@
 # shellcheck shell=sh
+# shellcheck disable=SC2317,SC2329  # 桩函数由被测代码间接调用 旧版 shellcheck 报 SC2317
 # V110-001 主动连接准入控制: 任何自动流程都不得未经授权启动 active 三组独立测试 首次安装自动选择 用户手动选择 升级迁移 外加状态契约与关闭恢复
 # lowmem 的系统修改在这里用桩替代 lowmem 自己的行为由 test_lowmem.sh 覆盖 这里验证 resource 在正确的时机以正确的参数调用它
 # shellcheck source=tests/lib.sh
