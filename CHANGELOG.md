@@ -2,6 +2,8 @@
 
 ## v1.1.0-dev (未发布 V110-001 开发中)
 
+- V110-005-01 sing-box 管理页与状态、诊断仅显示实际 Core 版本 更新入口继续按有效内存给出推荐版本
+
 - 动态资源管理新增主动连接准入控制 引擎分观察与主动 任何自动流程只得到观察 主动必须由用户明确确认
 - 控制器 lib/rlctl-daemon.sh 以 sing-box 用户运行 用 prlimit 调整 RLIMIT_NOFILE soft 只收紧加受速率限制的放宽 压力判定为高水位且仍在增长或极高水位 空载基线只在连接退光时测量
 - 新增 resource status --kv 稳定契约 resource control resource release resource gc 与 TUI 资源页最小入口

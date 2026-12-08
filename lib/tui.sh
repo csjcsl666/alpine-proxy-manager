@@ -3092,14 +3092,6 @@ _tui_count_instances() {
     TUI_N_ON=$_e
 }
 
-# 版本线上游维护状态 一行 没有该线信息时不显示 (本机常量表 不联网)
-_tui_singbox_line_status() {
-    local _l
-    _l=$(core_singbox_line_status "${CF_VERSION_EXACT:-}")
-    [ -n "$_l" ] || _l=$(core_singbox_line_status "${CF_VERSION_REPORTED:-}")
-    [ -z "$_l" ] || printf '版本线：%s\n' "$_l"
-}
-
 tui_singbox_menu() {
     local _items _f _any
     while :; do
@@ -3109,6 +3101,7 @@ tui_singbox_menu() {
         printf '状态：'
         _tui_state_dot
         printf '\n'
+        if [ "$CF_INSTALLED" = yes ]; then _rpt_singbox_version_line ""; fi
         case $TUI_CK in
             none) printf '管理：未安装\n' ;;
             unverified) printf '管理：未确认\n'; _tui_warn "检测到名为 sing-box 的入口，但它不是已确认的 ELF，拒绝写操作" ;;
@@ -3116,9 +3109,6 @@ tui_singbox_menu() {
             denied) printf '管理：需要 root 才能判断（当前用户无权读取 Manager 元数据）\n' ;;
             managed)
                 printf '管理：已接管\n'
-                printf '版本：%s\n' "${CF_VERSION_REPORTED:-未知}"
-                _tui_release_line
-                _tui_singbox_line_status
                 printf '\n'
                 _any=0
                 for _f in $(state_list_confs "$(state_instances_dir)"); do

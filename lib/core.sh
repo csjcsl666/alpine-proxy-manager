@@ -961,33 +961,6 @@ core_op() {
     fi
 }
 
-# sing-box 版本线的上游维护状态 (本机常量表 不联网 不代表现在的实时状态)
-# 数据核对日期 2026-11-30 来源官方 GitHub releases 1.13 线的最后版本是 v1.13.21 (2026-08-30) 此后没有 1.13 更新
-# 1.14 线核对时仍在更新 最新 v1.14.6 (2026-11-28) 发版流程里要核对并更新这张表 (见 research/RELEASE_PROCESS.md)
-# 输入 版本号 (带或不带 v 前缀) 输出 一行中文说明 没有该线的信息时输出空
-core_singbox_line_status() { # VERSION
-    local _v _maj _min _pat
-    _v=${1#v}
-    case $_v in
-        [0-9]*.[0-9]*.[0-9]*) ;;
-        *) return 0 ;;
-    esac
-    _maj=${_v%%.*}
-    _min=${_v#*.}; _min=${_min%%.*}
-    _pat=${_v#*.*.}; _pat=${_pat%%[!0-9]*}
-    [ "$_maj" = 1 ] || return 0
-    case $_min in
-        13)
-            if [ "${_pat:-0}" -lt 21 ] 2>/dev/null; then
-                printf '1.13 线 官方已停止更新 (最后版本 v1.13.21 2026-08-30) 当前版本落后该线最后版本 %s 个补丁版本\n' "$((21 - _pat))"
-            else
-                printf '1.13 线 官方已停止更新 (最后版本 v1.13.21 2026-08-30) 不会再有安全或缺陷修复\n'
-            fi
-            ;;
-        14) printf '1.14 线 官方维护中 (2026-12-02 核对时最新为 v1.14.7) 最新版本以官方发布为准\n' ;;
-    esac
-}
-
 # 按有效内存上限 (字节) 给出 sing-box 在需要保护的档位 (64 与 128 MiB) 的说明 只提示 不阻止任何操作
 # 文字只有一个来源: 资源管理的 sing-box 适配层 (lib/resource_singbox.sh) 其他档位不输出
 core_singbox_mem_note() { # LIMIT_BYTES

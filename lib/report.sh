@@ -405,13 +405,14 @@ _rpt_state_line() {
     printf '\n'
 }
 
-# 版本行: 二进制自报的版本, 发布名不同时再附上
-# 版本线维护状态 (本机常量表 不联网) 没有该线信息时不输出
-_rpt_singbox_line_status() {
-    local _l
-    _l=$(core_singbox_line_status "${CF_VERSION_EXACT:-}")
-    [ -n "$_l" ] || _l=$(core_singbox_line_status "${CF_VERSION_REPORTED:-}")
-    [ -z "$_l" ] || printf '  版本线：%s\n' "$_l"
+# 日常界面取实际二进制的自报版本 发布标签与推荐版本由更新入口说明
+_rpt_singbox_version_line() { # INDENT
+    local _v
+    _v=${CF_VERSION_REPORTED:-}
+    if ! printf '%s\n' "$_v" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'; then
+        _v=未知
+    fi
+    printf '%s版本：%s\n' "$1" "$_v"
 }
 
 # 资源档位提示 (按有效内存上限 只读命令里自己探测)
@@ -430,6 +431,7 @@ _rpt_singbox_interrupted() {
     printf '  警告：发现 %s.old, 上次更新可能被打断, 执行 sing-box update 会先自动判断并恢复或清理\n' "$CF_BINARY"
 }
 
+# 版本行: 二进制自报的版本 发布名不同时再附上
 _rpt_version_line() {
     printf '  版本：%s (二进制自报' "${CF_VERSION_REPORTED:-未知}"
     if [ -n "$CF_VERSION_EXACT" ] && [ "$CF_VERSION_EXACT" != unknown ] && [ "${CF_VERSION_EXACT#v}" != "${CF_VERSION_REPORTED#v}" ]; then printf '; 发布 %s' "$CF_VERSION_EXACT"; fi
@@ -593,8 +595,7 @@ report_singbox_status() {
         _rpt_notes
         return 0
     fi
-    _rpt_version_line
-    _rpt_singbox_line_status
+    _rpt_singbox_version_line "  "
     _rpt_singbox_interrupted
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
     _rpt_service_line
@@ -612,8 +613,7 @@ report_singbox_info() {
         _rpt_notes
         return 0
     fi
-    _rpt_version_line
-    _rpt_singbox_line_status
+    _rpt_singbox_version_line "  "
     _rpt_singbox_interrupted
     _rpt_singbox_mem_note
     printf '  部署：%s, %s\n' "$(core_deployment_label "$CF_DEPLOYMENT")" "$(core_managed_label)"
