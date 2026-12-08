@@ -28,7 +28,7 @@ ecn_mode_text() { # 值
         0) printf '关闭（不请求也不接受）' ;;
         1) printf '主动收发（发起时请求，也接受请求）' ;;
         2) printf '被动接受（只在对端请求时使用）' ;;
-        *) printf '其他取值 %s（本页不管理）' "$1" ;;
+        *) printf '其他取值 %s（本页不提供切换）' "$1" ;;
     esac
 }
 
@@ -119,7 +119,8 @@ ecn_set() {
 ecn_restore() {
     local _o _cur
     _o=$(ecn_saved) || { printf '没有保存过原值，不需要恢复\n'; return 0; }
-    case $_o in 0|1|2) ;; *) apm_err "保存的原值 $_o 无效，不恢复"; return 1 ;; esac
+    # 原值是切换前内核的实际取值 (新内核有 3 到 5) 恢复时原样写回
+    case $_o in 0|1|2|3|4|5) ;; *) apm_err "保存的原值 $_o 无效，不恢复"; return 1 ;; esac
     ecn_supported || { apm_err "内核不提供 tcp_ecn，无法恢复"; return 1; }
     _cur=$(ecn_value) || { apm_err "无法读取当前 tcp_ecn"; return 1; }
     _ecn_need_root "$_o" || return 1
@@ -208,7 +209,7 @@ ecn_status() {
     elif [ "$ECN_CONNS" -eq 0 ]; then
         printf '实际协商：本次没有可检测的连接（不代表失败）\n'
     else
-        printf '实际协商：本次读取 %s 条连接，%s 条协商了 ECN\n' "$ECN_CONNS" "$ECN_NEG"
+        printf '实际协商：本次读到本机直接连接 %s 条，%s 条协商了 ECN\n' "$ECN_CONNS" "$ECN_NEG"
     fi
     if _o=$(ecn_saved); then printf '切换之前：%s，可恢复\n' "$(ecn_mode_text "$_o")"; fi
     if _f=$(ecn_conf_file); then printf '! 开机配置 %s 设置了 ECN，重启后以它为准\n' "$_f"; fi
@@ -264,6 +265,7 @@ ecn_help() {
   ECT       数据包声明支持 ECN 的标记
   ecnseen   收到过带 ECT 标记的包
   CE        网络设备表示发生拥塞的标记
+  ecnseen 不是 CE，不能据此判断发生过拥塞
 
 范围
   统计只覆盖本机套接字与直接对端

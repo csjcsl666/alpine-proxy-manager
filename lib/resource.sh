@@ -57,7 +57,7 @@ RES_AUTO_MIN_MIB=60
 RES_AUTO_MAX_MIB=128
 
 # 读取某个键 (没有为空)
-_res_get() { [ -f "$(_res_conf)" ] && kv_get "$(_res_conf)" "$1"; }
+_res_get() { [ -r "$(_res_conf)" ] && kv_get "$(_res_conf)" "$1"; }
 
 # 合并写入: 参数 键=值 ... 只更新给出的键 其余保留 原子替换 值里不能有换行
 _res_set() {
@@ -86,6 +86,8 @@ resource_mode() {
     local _c _v
     _c=$(_res_conf)
     if [ -e "$_c" ] && [ ! -r "$_c" ]; then printf 'denied'; return 0; fi
+    # 目录不可进入时看不到文件是否存在 不能当成尚未选择
+    if [ ! -e "$_c" ] && _core_denied "$_c"; then printf 'denied'; return 0; fi
     [ -f "$_c" ] || { printf 'unset'; return 0; }
     _v=$(kv_get "$_c" mode)
     case $_v in dynamic|fixed|off) printf '%s' "$_v" ;; *) printf 'unset' ;; esac
@@ -132,7 +134,7 @@ resource_first_policy() { # LIMIT_BYTES
 
 # 待初始化: 已有记录 首次选择还没有完成 有受支持的 Core 且内存不低于支持档位 (一次性初始化 完成后永远不再询问 APM 更新不会重新询问)
 resource_pending_choice() {
-    [ -f "$(_res_conf)" ] || return 1
+    [ -f "$(_res_conf)" ] && [ -r "$(_res_conf)" ] || return 1
     [ "$(_res_get init_done)" != yes ] || return 1
     resource_scan_cores
     [ -n "$RES_PRESENT" ] || return 1
@@ -164,12 +166,28 @@ resource_scan_cores() {
 
 # ---- 监控 (只读) ----
 
+# 内存事件与压力读哪个 cgroup: RES_CG 目录 RES_SCOPE 给用户看的统计范围
+# 优先 /sys/fs/cgroup 根 (容器里它覆盖全部进程 事件是层级累计的) 宿主机根没有 memory.events 时用 sing-box 进程所在组 最后才是当前进程所在组
+_res_cg() {
+    local _root _p
+    _root=$(env_path /sys/fs/cgroup)
+    if [ -r "$_root/memory.events" ]; then RES_CG=$_root; RES_SCOPE='系统或容器启动以来'; return 0; fi
+    core_discover singbox >/dev/null 2>&1 || :
+    if [ -n "${CF_PID:-}" ]; then
+        _p=$(sed -n 's/^0:://p' "$(env_path "/proc/$CF_PID/cgroup")" 2>/dev/null | head -n 1)
+        if [ -n "$_p" ] && [ -r "$_root$_p/memory.events" ]; then RES_CG=$_root$_p; RES_SCOPE='仅 sing-box 所在资源组'; return 0; fi
+    fi
+    RES_CG=$(_lm_cg_dir) || return 1
+    RES_SCOPE='仅当前进程所在资源组，可能不含 sing-box'
+}
+
 # cgroup 事件计数: RES_OOM RES_MAX (读不到为空)
 _res_events() {
     local _d _k _v
     RES_OOM=
     RES_MAX=
-    _d=$(_lm_cg_dir) || return 1
+    _res_cg || return 1
+    _d=$RES_CG
     while read -r _k _v; do
         case $_k in oom_kill) RES_OOM=$_v ;; max) RES_MAX=$_v ;; esac
     done < "$_d/memory.events" 2>/dev/null
@@ -202,10 +220,10 @@ resource_level() {
         return 0
     fi
     if [ -n "$RES_LAST_MAX" ] && [ "${RES_MAX:-0}" -gt "$RES_LAST_MAX" ] 2>/dev/null; then
-        printf 'warning|内存回收压力增加 (max 事件 %s 上次记录 %s)' "$RES_MAX" "$RES_LAST_MAX"
+        printf 'warning|触及内存上限次数增加 (max 事件 %s 上次记录 %s 可能只是缓存回收)' "$RES_MAX" "$RES_LAST_MAX"
         return 0
     fi
-    printf 'normal|没有 OOM 记录 没有新增的内存回收压力'
+    if [ -z "$RES_LAST_MAX" ]; then printf 'normal|没有 OOM 记录 还没有可比较的上次记录'; else printf 'normal|没有 OOM 记录 上限触及次数没有增加'; fi
 }
 
 # 记录当前计数, 供下次比较 需要 root 能写 失败不影响显示
@@ -221,7 +239,7 @@ EOS
 
 _res_level_label() {
     case $1 in
-        normal) printf '没有新增事件' ;; warning) printf '有需要关注的事件' ;; danger) printf '有新增或未读过的 OOM 终止' ;; *) printf '未知' ;;
+        normal) printf '未见 OOM' ;; warning) printf '有需要关注的事件' ;; danger) printf '有新增或未读过的 OOM 终止' ;; *) printf '未知' ;;
     esac
 }
 
@@ -334,6 +352,8 @@ _res_ctl_line() {
             printf '连接控制：已生效，%s\n' "$(_res_ctl_state_text "$(_res_kv state)")"
             [ "$(_res_kv core_env)" != pending ] || printf '! 内存回收参数要重启 sing-box 后才生效\n' ;;
         stale) printf '! 连接控制：状态过期，限制可能仍在，请解除限制或关闭\n' ;;
+        degraded:unexpected-controller)
+            printf '! 连接控制：状态不一致，控制服务仍在运行，连接可能仍受限\n' ;;
         degraded:*)
             printf '! 连接控制：没有真正生效（%s）\n' "$(_res_degraded_text "${_ctl#degraded:}")" ;;
         *) printf '连接控制：未知\n' ;;
@@ -343,7 +363,8 @@ _res_ctl_line() {
 # 当前内存压力 (cgroup PSI 的 some avg10) 只陈述数值 不下正常或不足的结论
 _res_psi() { # some 行的字段名 avg10 avg60 avg300
     local _d _v
-    _d=$(_lm_cg_dir) || return 1
+    _res_cg || return 1
+    _d=$RES_CG
     _v=$(sed -n "s/^some .*$1=\([0-9.]*\).*/\1/p" "$_d/memory.pressure" 2>/dev/null)
     [ -n "$_v" ] || return 1
     printf '%s' "$_v"
@@ -384,9 +405,12 @@ resource_status() {
     esac
     # 配置没有主动控制 但控制服务仍在运行
     if [ "$_mode" != dynamic ] && [ "$(_res_kv control)" = degraded:unexpected-controller ]; then _res_ctl_line; fi
-    printf '内存保护：%s\n' "$(_res_protect_text)"
+    [ "$_mode" != denied ] || printf '连接控制：未知（需要 root 读取设置）\n'
+    _v=$(_res_protect_text)
+    case $_v in 部分*|*没有生效*) printf '! ' ;; esac
+    printf '内存保护：%s\n' "$_v"
     if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ] 2>/dev/null && [ "${ENV_MEM_CUR:-0}" -ge 0 ] 2>/dev/null; then
-        printf '内存使用：%s / %s MiB\n' "$((ENV_MEM_CUR / 1048576))" "$((ENV_MEM_LIMIT / 1048576))"
+        printf '内存使用：%s / %s MiB（含缓存）\n' "$((ENV_MEM_CUR / 1048576))" "$((ENV_MEM_LIMIT / 1048576))"
     else
         printf '内存使用：未知\n'
     fi
@@ -395,12 +419,12 @@ resource_status() {
     _new=
     if _res_events && [ -n "$RES_OOM" ]; then
         _res_read_last
-        printf '终止记录：OOM 累计 %s 次（系统或容器启动以来）\n' "$RES_OOM"
+        printf '终止记录：OOM 累计 %s 次（%s）\n' "$RES_OOM" "$RES_SCOPE"
         if [ -n "$RES_LAST_OOM" ] && [ "$RES_OOM" -gt "$RES_LAST_OOM" ] 2>/dev/null; then _new=$((RES_OOM - RES_LAST_OOM)); fi
     else
         printf '终止记录：无法读取\n'
     fi
-    [ -z "$_new" ] || printf '! 上次查看后新增 %s 次 OOM 终止\n' "$_new"
+    [ -z "$_new" ] || printf '! 新增 %s 次 OOM 终止，查看详细诊断后清除提示\n' "$_new"
     if [ -n "$(_res_get switching)" ]; then printf '! 上次模式切换被中断，请执行恢复\n'; fi
     if resource_pending_choice; then printf '! 尚未完成首次选择（只需一次）\n'; fi
     env_probe_memory
@@ -410,7 +434,11 @@ resource_status() {
     for _unsup in $RES_UNSUPPORTED; do
         printf '! 暂不支持：%s（资源管理只适配 sing-box）\n' "$(core_name "$_unsup")"
     done
-    _res_record
+    # 只建立或重置基线 新增提示保留到用户打开详细诊断
+    _res_events || return 0
+    _res_read_last
+    if [ -z "$RES_LAST_OOM" ] || [ "$RES_OOM" -lt "$RES_LAST_OOM" ] 2>/dev/null; then _res_record; fi
+    return 0
 }
 
 # ---- 详细诊断 (按需读取一次) ----
@@ -432,10 +460,14 @@ resource_detail() {
     _mode=$(resource_mode)
     printf '本页数据在打开时读取一次\n'
     printf '\n[用户配置]（%s）\n' "$(_res_conf)"
-    printf '  模式：%s（%s）\n' "$(resource_mode_label "$_mode")" "$_mode"
-    printf '  决定方式：%s\n' "$(case $(_res_get decided_by) in auto) printf '自动' ;; user) printf '用户' ;; *) printf '尚无' ;; esac)"
-    printf '  控制引擎：%s\n' "$(resource_control_engine)"
-    printf '  回收辅助：%s\n' "$(resource_gc_mode)"
+    if [ "$_mode" = denied ]; then
+        printf '  读不到设置文件，需要 root\n'
+    else
+        printf '  模式：%s（%s）\n' "$(resource_mode_label "$_mode")" "$_mode"
+        printf '  决定方式：%s\n' "$(case $(_res_get decided_by) in auto) printf '自动' ;; user) printf '用户' ;; *) printf '尚无' ;; esac)"
+        printf '  连接控制：%s\n' "$(case $(resource_control_engine) in active) printf '主动（active）' ;; *) printf '只观察（observe）' ;; esac)"
+        printf '  GC 辅助：%s\n' "$(case $(resource_gc_mode) in auto) printf '开启' ;; *) printf '关闭' ;; esac)"
+    fi
     printf '\n[内存]\n'
     if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ] 2>/dev/null; then
         printf '  有效上限：%s MiB（%s 字节，来源 %s）\n' "$((ENV_MEM_LIMIT / 1048576))" "$ENV_MEM_LIMIT" "$ENV_MEM_LIMIT_SRC"
@@ -459,7 +491,7 @@ resource_detail() {
     fi
     printf '\n[运行组件]\n'
     if _lm_daemon_running; then printf '  观察守护 apm-lowmem：运行中\n'; else printf '  观察守护 apm-lowmem：没有运行\n'; fi
-    if [ -n "$RES_PRESENT" ]; then printf '  受支持 Core：%s\n' "$RES_PRESENT"; else printf '  受支持 Core：没有\n'; fi
+    if [ -n "$RES_PRESENT" ]; then printf '  受支持 Core：%s\n' "$(for _k in $RES_PRESENT; do core_name "$_k"; done)"; else printf '  受支持 Core：没有\n'; fi
     if [ "$_mode" = fixed ]; then _res_each_adapter fixed_state | sed 's/^/  /'; fi
     printf '  内存保护：%s\n' "$(_res_protect_text)"
     printf '\n[控制器状态]（resource status --kv）\n'
@@ -470,6 +502,8 @@ resource_detail() {
     printf '\n[操作记录]（%s，最后 8 条）\n' "$(_res_log_file)"
     if [ -r "$(_res_log_file)" ]; then tail -n 8 "$(_res_log_file)" | _res_wrap; else printf '  没有记录或读不到\n'; fi
     printf '\n更多网络与进程保护细节：apm lowmem detail\n'
+    if _res_events; then _res_record; fi
+    return 0
 }
 
 # ---- 帮助 ----
@@ -534,6 +568,15 @@ _res_fixed_tier() {
     if [ "$(resource_first_policy "${ENV_MEM_LIMIT:-0}")" = unsupported ]; then printf 'below'; else resource_tier "$ENV_MEM_LIMIT"; fi
 }
 
+_res_fixed_any() {
+    local _k
+    for _k in $RES_PRESENT; do
+        command -v "resource_adapter_${_k}_fixed_mib" >/dev/null 2>&1 || continue
+        [ -z "$("resource_adapter_${_k}_fixed_mib" "$(_res_fixed_tier)" "$ENV_MEM_LIMIT")" ] || return 0
+    done
+    return 1
+}
+
 _res_fixed_plan() {
     local _k _m
     for _k in $RES_PRESENT; do
@@ -542,7 +585,7 @@ _res_fixed_plan() {
         if [ -n "$_m" ]; then
             "resource_adapter_${_k}_fixed_plan" "$_m"
         else
-            printf '  %s 该档位 (%s MiB) 没有已验证的固定比例 不写入任何内存封顶\n' "$_k" "$((ENV_MEM_LIMIT / 1048576))"
+            printf '  %s 该档位 (%s MiB) 没有已验证的固定比例 不写入任何内存封顶\n' "$(core_name "$_k")" "$((ENV_MEM_LIMIT / 1048576))"
         fi
     done
 }
@@ -676,7 +719,9 @@ resource_apply_mode() {
     case $_new in
         off) printf '资源管理已关闭，APM 改过的设置已恢复\nCore 配置与运行状态没有改动，重启和重装不会自动开启\n' ;;
         dynamic) printf '已选择：动态资源管理（只观察，不限制连接）\n主动连接控制需另行确认：proxy-manager resource control active\n' ;;
-        fixed) printf '已选择：静态资源管理（实验性固定比例）\n内存封顶在 sing-box 下次启动时生效，APM 不重启它\n' ;;
+        fixed)
+            if _res_fixed_any; then printf '已选择：静态资源管理（实验性固定比例）\n内存封顶在 sing-box 下次启动时生效，APM 不重启它\n'
+            else printf '已选择：静态资源管理\n本机内存档位没有可用比例，没有写入内存封顶，当前不限制任何资源\n'; fi ;;
     esac
     return 0
 }
@@ -886,7 +931,9 @@ resource_status_kv() {
         fi
     fi
     # 配置说没有主动控制 (被损坏 丢失 恢复) 但控制器服务仍在运行 状态不一致 如实显示 不假装一切正常
-    if [ "$_ctl" = off ] || [ "$_ctl" = observe ]; then
+    if [ "$_mode" = denied ]; then
+        _ctl=unknown
+    elif [ "$_ctl" = off ] || [ "$_ctl" = observe ]; then
         if _res_first_adapter dynamic_running >/dev/null 2>&1; then _ctl='degraded:unexpected-controller'; fi
     fi
     printf 'schema=1\nmode=%s\ncontrol_engine=%s\ncontrol=%s\nstate=%s\ngc=%s\nsoft=%s\norig_soft=%s\nfds=%s\ncap_fd=%s\nused_kib=%s\nlimit_kib=%s\nheartbeat_age_s=%s\nlast_event=%s\ntier=%s\ncore_env=%s\n' \
@@ -936,7 +983,14 @@ resource_control() {
             printf '%s\n' "$RES_KV" | sed 's/^/  /' ;;
         observe)
             _snell_need_root || return 4
-            [ "$(resource_mode)" = dynamic ] || { apm_err "当前不是动态资源管理模式"; return 1; }
+            # 非动态模式下残留的控制服务也要能从这里停掉
+            if [ "$(resource_mode)" != dynamic ]; then
+                _res_first_adapter dynamic_running >/dev/null 2>&1 || { apm_err "当前不是动态资源管理模式"; return 1; }
+                _res_each_adapter dynamic_disable || return 1
+                _res_log control "stop-leftover"
+                printf '残留的控制服务已停止，原始限制已恢复\n'
+                return 0
+            fi
             _res_each_adapter dynamic_disable || return 1
             _res_set control_engine=observe control_confirmed= || return 1
             _res_log control "to observe"

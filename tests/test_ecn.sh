@@ -50,7 +50,7 @@ done
 printf '0\n' > "$P"; assert_contains "0 是关闭" "$(ecn status)" "当前模式：关闭（不请求也不接受）"
 printf '1\n' > "$P"; assert_contains "1 是主动收发" "$(ecn status)" "主动收发"
 printf '2\n' > "$P"; assert_contains "2 是被动接受" "$(ecn status)" "被动接受"
-printf '5\n' > "$P"; assert_contains "其他取值如实标注" "$(ecn status)" "其他取值 5（本页不管理）"
+printf '5\n' > "$P"; assert_contains "其他取值如实标注" "$(ecn status)" "其他取值 5（本页不提供切换）"
 printf '2\n' > "$P"
 assert_contains "没有 fallback 文件" "$(ecn status)" "失败回退：内核没有提供"
 printf '1\n' > "$FB"; assert_contains "fallback=1" "$(ecn status)" "失败回退：开启"
@@ -127,7 +127,7 @@ assert_not_contains "没有连接: 不报协商数" "$out" "条协商了"
 { conn 40001 ecn ecnseen; conn 40002 ecn; conn 40003 ecnseen; conn 40004; conn 40005 cubic; } > "$T_TMP/ss.out"
 out=$(ecn status)
 assert_contains "ss 参数包含 -e (iproute2 7.2 没有 -e 不输出 ecn 标记) 与 established 过滤" "$(cat "$T_TMP/ss.args")" "-H -tine state established"
-assert_contains "默认页: 本次读取与协商数" "$out" "本次读取 5 条连接，2 条协商了 ECN"
+assert_contains "默认页: 本次读取与协商数" "$out" "本次读到本机直接连接 5 条，2 条协商了 ECN"
 assert_not_contains "默认页不堆参数与术语" "$out" "ecnseen"
 out=$(ecn detail)
 assert_contains "连接总数 5" "$out" "计入的连接：5"
@@ -238,7 +238,7 @@ assert_contains "TUI 非 root: 提示手动命令" "$out" "sudo sysctl -w net.ip
 # TUI 页面显示与实际内核状态一致 (有连接时)
 { conn 42001 ecn ecnseen; conn 42002; } > "$T_TMP/ss.out"
 out=$(tui '8\n0\n0\n')
-assert_contains "TUI: 连接统计与 ss 一致 (2 条 1 条协商)" "$out" "本次读取 2 条连接，1 条协商了 ECN"
+assert_contains "TUI: 连接统计与 ss 一致 (2 条 1 条协商)" "$out" "本次读到本机直接连接 2 条，1 条协商了 ECN"
 
 # ---- V110-003: 状态区分 入口 取消路径 ----
 printf '2\n' > "$P"; rm -f "$ORIG"
@@ -265,4 +265,11 @@ assert_contains "内核不支持: 明确说明" "$out" "内核支持：不支持
 assert_not_contains "内核不支持: 不提供切换项" "$out" "关闭 ECN"
 assert_contains "内核不支持: 仍有诊断入口" "$out" "1. 详细诊断"
 mv "$P.off" "$P"
+# 原值是 3 (新内核) 时切换后能原样恢复
+printf '3\n' > "$P"; rm -f "$ORIG"
+ecn set 1 >/dev/null
+assert_contains "原值 3: 状态说可恢复" "$(ecn status)" "切换之前：其他取值 3"
+ecn restore >/dev/null
+assert_eq "原值 3: 实际恢复" 3 "$(cat "$P")"
+assert_contains "帮助明确 ecnseen 不是 CE" "$(ecn help)" "ecnseen 不是 CE，不能据此判断发生过拥塞"
 t_done

@@ -217,6 +217,13 @@ assert_eq "心跳陈旧: stale" stale "$(kvs control)"
 _res_set control_engine=observe
 : > "$RLDIR/running"
 assert_eq "配置是观察而控制器仍在运行: 显示不一致" "degraded:unexpected-controller" "$(kvs control)"
+assert_contains "状态不一致时提示连接可能仍受限" "$(resource_status 2>&1)" "控制服务仍在运行，连接可能仍受限"
+_res_set mode=off
+OUT=$(resource_control observe 2>&1)
+assert_contains "非动态模式也能停掉残留控制服务" "$OUT" "残留的控制服务已停止"
+assert_fail "残留控制服务确实已停" resource_adapter_singbox_dynamic_running
+_res_set mode=dynamic
+: > "$RLDIR/running"
 _res_set control_engine=active
 # 控制器缺状态文件
 rm -f "$RLDIR/state"

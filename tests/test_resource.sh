@@ -720,9 +720,10 @@ resource_status >/dev/null 2>&1
 setevents 2 0
 OUT=$(resource_status 2>&1)
 assert_contains "累计次数写明起点" "$OUT" "OOM 累计 2 次（系统或容器启动以来）"
-assert_contains "新增与累计分开" "$OUT" "上次查看后新增 2 次"
-OUT=$(resource_status 2>&1)
-assert_not_contains "没有新增时不再提示" "$OUT" "上次查看后新增"
+assert_contains "新增与累计分开" "$OUT" "新增 2 次 OOM 终止"
+assert_contains "默认页再看一次提示仍在" "$(resource_status 2>&1)" "新增 2 次 OOM 终止"
+assert_contains "诊断页能看到新增" "$(resource_detail 2>&1)" "有新增或未读过的 OOM 终止"
+assert_not_contains "看过诊断后清除提示" "$(resource_status 2>&1)" "次 OOM 终止，查看"
 assert_contains "读不到压力时不当作零" "$OUT" "当前压力：无法读取"
 D=$(dirname "$(_lm_cg_dir)/memory.events")
 printf 'some avg10=3.50 avg60=1.00 avg300=0.20 total=1\nfull avg10=9.00 avg60=0.00 avg300=0.00 total=0\n' > "$D/memory.pressure"
@@ -746,5 +747,35 @@ for item in detail help; do
     R=$(printf '7\n%s\n\n0\n0\n' "$NUM" | ( tui_run ) 2>&1)
     assert_contains "TUI $item 入口可进入" "$R" "$([ $item = detail ] && printf '[控制器状态]' || printf '三种模式')"
 done
+resource_apply_mode off >/dev/null 2>&1
+# ---- 独立验收发现的回归 ----
+ready w1 256
+OUT=$(resource_apply_mode fixed --yes 2>&1)
+assert_contains "没有可用比例: 结果如实" "$OUT" "没有写入内存封顶"
+assert_not_contains "没有可用比例: 不说下次启动生效" "$OUT" "下次启动时生效"
+resource_apply_mode off >/dev/null 2>&1
+# 宿主机根没有 memory.events: 范围如实标注
+ready w2 122
+resource_apply_mode dynamic --yes >/dev/null 2>&1
+mkdir -p "$A/sys/fs/cgroup/openrc.sshd" "$A/proc/self"
+mv "$A/sys/fs/cgroup/memory.events" "$A/sys/fs/cgroup/openrc.sshd/memory.events"
+printf '0::/openrc.sshd\n' > "$A/proc/self/cgroup"
+assert_contains "只读到当前资源组时如实标注范围" "$(resource_status 2>&1)" "可能不含 sing-box"
+mv "$A/sys/fs/cgroup/openrc.sshd/memory.events" "$A/sys/fs/cgroup/memory.events"
+if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$A/etc/alpine-proxy-manager"
+    OUT=$(APM_EUID=1000 resource_status 2>&1)
+    assert_contains "非 root: 模式需要 root" "$OUT" "当前模式：需要 root 才能判断"
+    assert_not_contains "非 root: 不显示尚未选择" "$OUT" "尚未选择"
+    assert_not_contains "非 root: 不报状态不一致" "$OUT" "状态不一致"
+    assert_not_contains "非 root: 没有读取报错" "$OUT" "Permission denied"
+    assert_contains "非 root: kv mode=denied" "$(APM_EUID=1000 resource_status_kv 2>&1)" "mode=denied"
+    OUT=$(APM_EUID=1000 resource_detail 2>&1)
+    assert_contains "非 root: 诊断说明读不到" "$OUT" "读不到设置文件"
+    assert_not_contains "非 root: 诊断不编造配置" "$OUT" "决定方式"
+    chmod 700 "$A/etc/alpine-proxy-manager"
+else
+    t_skip "以 root 运行时无法构造非 root 读取失败 (跳过)"
+fi
 resource_apply_mode off >/dev/null 2>&1
 t_done

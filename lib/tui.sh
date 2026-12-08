@@ -1866,7 +1866,7 @@ _tui_res_select() { # dynamic|fixed|off
         _res_low_warning
         printf '\n'
     fi
-    if [ "$(resource_mode)" != unset ] && [ "$(resource_mode)" != "$1" ]; then
+    if { [ "$(resource_mode)" = dynamic ] || [ "$(resource_mode)" = fixed ]; } && [ "$(resource_mode)" != "$1" ]; then
         printf '当前模式 %s 会先被安全停止并恢复 再应用新选择\n' "$(resource_mode_label "$(resource_mode)")"
     fi
     if tui_confirm "确认？"; then
@@ -1940,6 +1940,10 @@ cact|启用主动连接控制（本机不可用）"
 cact|启用主动连接控制（可能限制新连接，先看说明）"
                 fi
             fi
+        fi
+        if [ "$(resource_status_kv | sed -n 's/^control=//p')" = degraded:unexpected-controller ]; then
+            _items="$_items
+cobs|停止残留的控制服务（恢复原限制）"
         fi
         _items="$_items
 detail|详细诊断
