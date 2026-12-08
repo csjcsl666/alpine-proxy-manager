@@ -128,6 +128,28 @@ find_target() {
     return 0
 }
 
+# 准入靠文件描述符用尽时 accept 失败实现 sing-box 1.14.2 起才会退避重试
+# 更早的版本原地空转 (实测约 60% CPU 数分钟写出 2 GB 日志) 不能对它做准入控制 版本识别不出按不支持处理
+core_backoff_ok() { # pid
+    local _v _a _b _c
+    _v=$("$PROC/$1/exe" version 2>/dev/null | sed -n 's/^sing-box version \([0-9][0-9.]*\).*/\1/p')
+    IFS=. read -r _a _b _c <<EOV
+$_v
+EOV
+    _num "$_a" && _num "$_b" && _num "$_c" || return 1
+    [ $((_a * 1000000 + _b * 1000 + _c)) -ge 1014002 ]
+}
+
+VKEY=
+VOK=no
+core_supported() { # 每个目标进程只查一次版本
+    if [ "$TKEY" != "$VKEY" ]; then
+        VKEY=$TKEY
+        if core_backoff_ok "$TPID"; then VOK=yes; else VOK=no; fi
+    fi
+    [ "$VOK" = yes ]
+}
+
 SOFT=
 HARD=
 read_limits() { # pid
@@ -359,6 +381,15 @@ cmd_run() {
             F=0
             CUR=0
             [ "$LAST_EVENT" = waiting-target ] || { LAST_EVENT=waiting-target; log "等待目标进程"; }
+        elif ! core_supported; then
+            # 不支持的 Core 不改它的任何限制
+            degrade core-no-backoff
+            read_limits "$TPID"
+            STATE=init
+            _lastkey=
+            CAPF=0
+            F=0
+            CUR=${SOFT:-0}
         else
             CONTROL=effective
             if [ "$TKEY" != "$_lastkey" ]; then

@@ -239,7 +239,23 @@ RSB_RL_DAEMON=/usr/local/lib/alpine-proxy-manager/current/lib/rlctl-daemon.sh
 
 _rsb_rl_ours() { [ -f "$(env_path "$RSB_RL_INIT")" ] && grep -q '^# apm-managed: apm-rlctl' "$(env_path "$RSB_RL_INIT")" 2>/dev/null; }
 
+# sing-box 1.14.2 之前 accept 在文件描述符用尽时不退避 准入控制会使它空转并刷满日志
+_rsb_core_backoff_ok() {
+    local _a _b _c
+    core_discover singbox >/dev/null 2>&1 || :
+    IFS=. read -r _a _b _c <<EOV
+${CF_VERSION_REPORTED:-}
+EOV
+    _c=${_c%%[!0-9]*}
+    case "$_a:$_b:$_c" in *[!0-9:]*|:*|*::*|*:) return 1 ;; esac
+    [ $((_a * 1000000 + _b * 1000 + _c)) -ge 1014002 ]
+}
+
 resource_adapter_singbox_dynamic_prereq() {
+    _rsb_core_backoff_ok || {
+        apm_err "当前 sing-box ${CF_VERSION_REPORTED:-版本未知} 不支持主动控制 需要 1.14.2 或更新 (更早版本在连接被限制时会空转并刷满日志) 保持观察模式 APM 不会自动更换 Core"
+        return 1
+    }
     command -v prlimit >/dev/null 2>&1 && return 0
     apm_err "缺少 prlimit (Alpine 包 util-linux-misc) 主动控制没有启用 保持观察模式 APM 不会静默安装依赖 需要时请管理员执行 apk add util-linux-misc"
     return 1
@@ -342,7 +358,7 @@ resource_adapter_singbox_dynamic_enable() {
     while [ "$_i" -lt 8 ]; do
         _ctl=$(resource_adapter_singbox_dynamic_kv 2>/dev/null | sed -n 's/^control=//p')
         case $_ctl in
-            degraded:no-prlimit*|degraded:no-permission*|degraded:verify*)
+            degraded:no-prlimit*|degraded:no-permission*|degraded:verify*|degraded:core-*)
                 apm_err "控制器无法修改 sing-box 的文件描述符限制 ($_ctl) 主动控制没有启用 保持观察模式 APM 不会扩大权限"
                 resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
                 return 1 ;;

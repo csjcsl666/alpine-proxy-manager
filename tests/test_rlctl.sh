@@ -40,6 +40,8 @@ chmod +x "$D/bin/nc"
 echo $SUP > "$D/svc.pid"
 printf '%s ' "$SB" > "$PROC/$SUP/task/$SUP/children"
 echo sing-box > "$PROC/$SB/comm"
+setver() { printf '#!/bin/sh\necho "sing-box version %s"\n' "$1" > "$PROC/$SB/exe"; chmod +x "$PROC/$SB/exe"; }
+setver 1.14.6
 echo '0::/x' > "$PROC/$SB/cgroup"
 setstart() { printf '%s (sing-box) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$SB" "$1" > "$PROC/$SB/stat"; }
 setlim() { printf 'Limit                     Soft Limit           Hard Limit           Units\nMax open files            %s              %s              files\n' "$1" "$2" > "$PROC/$SB/limits"; }
@@ -426,5 +428,24 @@ capfor 64; assert_eq "管理员参数覆盖预留" $((30 + (65536 - 6144 - 31744
 unset APM_RL_R_MIN_KB
 stop_daemon
 echo "$LIM" > "$CG/x/memory.max"
+
+# ---- accept 不退避的 Core 不做准入控制 也不改它的限制 换成支持的版本后恢复 ----
+for v in 1.13.21 1.14.1 garbage; do
+    rm -f "$RUN/orig" "$RUN/state" "$D/prlimit.calls"
+    setver "$v"; setstart 7001; setlim 4096 4096; setfd 30; setmem 29
+    start_daemon
+    waitkv control degraded:core-no-backoff 3 && t_pass "Core $v 报告降级" || t_fail "Core $v" "$(sget control)"
+    assert_eq "Core $v 的 soft 保持原样" 4096 "$(getsoft)"
+    assert_fail "Core $v 从未调用 prlimit" test -e "$D/prlimit.calls"
+    stop_daemon
+done
+rm -f "$RUN/orig" "$RUN/state"
+setver 1.13.21; setstart 7002; setlim 2097151 2097152
+start_daemon
+waitkv control degraded:core-no-backoff 3
+setver 1.14.2; setstart 7003
+waitkv control effective 5 && t_pass "换成 1.14.2 的新进程后生效" || t_fail "换版本后" "$(sget control)"
+stop_daemon
+setver 1.14.6
 
 t_done

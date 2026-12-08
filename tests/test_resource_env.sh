@@ -119,6 +119,21 @@ resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
 assert_fail "dynamic_disable 移除运行参数" test -e "$F"
 
 # 启用路径: 控制器起得来才写 起不来不留
+# Core 版本门槛 1.14.2
+core_discover() { CF_VERSION_REPORTED=$FAKEVER; }
+for v in 1.14.2 1.14.6 1.15.0-alpha.1 2.0.0; do
+    FAKEVER=$v
+    assert_ok "支持 $v" _rsb_core_backoff_ok
+done
+for v in 1.13.21 1.14.1 1.14.0-rc.1 "" unknown 1.14; do
+    FAKEVER=$v
+    assert_fail "不支持 ${v:-空版本}" _rsb_core_backoff_ok
+done
+FAKEVER=1.13.21
+fresh
+out=$(resource_adapter_singbox_dynamic_enable off "" 2>&1)
+assert_contains "旧 Core 说明原因" "$out" "需要 1.14.2"
+assert_fail "旧 Core 不写运行参数" test -e "$F"
 _snell_run() { return 0; }
 resource_adapter_singbox_dynamic_prereq() { return 0; }
 resource_adapter_singbox_dynamic_kv() { printf 'control=effective\n'; }
