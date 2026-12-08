@@ -191,22 +191,28 @@ tui_ask() { # 提示, 结果在 TUI_IN, EOF 时为空并置 TUI_EOF
 
 # 唯一的秘密输入入口: 保存终端状态, 关闭回显, 读取, 无论成功失败都恢复
 # read 在没有末尾换行时返回非零但变量已赋值, 所以不能清空
-tui_read_secret() { # 提示, 结果在 TUI_SECRET
+tui_read_secret() { # 提示 [require-input]
+    local _rc _tty
     TUI_SECRET=
     printf '%s' "$1"
+    _tty=0
     if _tui_in_tty; then
+        _tty=1
         TUI_STTY_SAVED=$(_snell_run stty -g 2>/dev/null) || TUI_STTY_SAVED=
-        if [ -z "$TUI_STTY_SAVED" ]; then
+        if [ -z "$TUI_STTY_SAVED" ] || ! _snell_run stty -echo 2>/dev/null; then
+            _tui_restore
             printf '\n'
             apm_err "无法关闭终端回显, 拒绝输入秘密"
             return 1
         fi
-        _snell_run stty -echo 2>/dev/null
-        IFS= read -r TUI_SECRET || :
-        _tui_restore
-        printf '\n'
-    else
-        IFS= read -r TUI_SECRET || :
+    fi
+    _rc=0
+    IFS= read -r TUI_SECRET || _rc=$?
+    _tui_restore
+    [ "$_tty" = 0 ] || printf '\n'
+    if [ "${2:-}" = require-input ] && [ "$_rc" -ne 0 ] && [ -z "$TUI_SECRET" ]; then
+        TUI_EOF=1
+        return 1
     fi
     return 0
 }
@@ -723,6 +729,55 @@ tui_choose() {
             printf '输入无效，请重新选择。\n\n'
         fi
     done
+}
+
+# 有默认焦点的短列表 返回 2 时调用方改用编号菜单
+_tui_choose_arrows() { # ITEMS INDEX TITLE
+    local _index _count _prefix
+    TUI_KEY=back
+    [ "$TUI_ANSI" = 1 ] && [ -t 0 ] && [ -t 1 ] && [ "${APM_TUI_NO_RAW:-0}" != 1 ] || return 2
+    TUI_STTY_SAVED=$(_snell_run stty -g 2>/dev/null) || return 2
+    if ! _snell_run stty -icanon -echo min 1 time 0 2>/dev/null; then
+        _tui_restore
+        return 2
+    fi
+
+    _index=$2
+    _count=$(printf '%s\n' "$1" | grep -c .)
+    while :; do
+        _tui_clear
+        printf '%s\n\n' "$3"
+        printf '%s\n' "$1" | awk -v selected="$_index" '
+            { printf "%s %s\n", (NR == selected ? ">" : " "), substr($0, index($0, "|") + 1) }'
+        printf '\n↑/↓ 移动  Enter 确认  Esc 返回\n'
+        while :; do
+            _tui_getbyte
+            case $TUI_K in
+                ''|04) TUI_EOF=1; break 2 ;;
+                0a|0d)
+                    TUI_KEY=$(printf '%s\n' "$1" | awk -F'|' -v selected="$_index" 'NR == selected { print $1 }')
+                    _tui_key_drain
+                    break 2
+                    ;;
+                1b)
+                    # 普通与应用光标键分别发送 CSI 和 SS3 前缀 单独 Esc 等待后续字节后取消
+                    _snell_run stty min 0 time 2 2>/dev/null
+                    _tui_getbyte
+                    _prefix=$TUI_K
+                    [ -n "$_prefix" ] || break 2
+                    _tui_getbyte
+                    _snell_run stty min 1 time 0 2>/dev/null
+                    case $_prefix:$TUI_K in
+                        5b:41|4f:41) [ "$_index" -le 1 ] || _index=$((_index - 1)); break ;;
+                        5b:42|4f:42) [ "$_index" -ge "$_count" ] || _index=$((_index + 1)); break ;;
+                        *) _tui_key_drain ;;
+                    esac
+                    ;;
+                *) _tui_key_drain ;;
+            esac
+        done
+    done
+    _tui_restore
 }
 
 # ---- 业务调用 ----
@@ -3192,8 +3247,43 @@ _tui_sb_managed() {
     return 1
 }
 
+# 安装和修改复用 CLI 白名单与默认值 选中的 method 在 TUI_KEY
+_tui_ss_choose_method() { # add | edit [CURRENT]
+    local _title _initial _index _n _items _m _label TUI_ONEKEY
+    _initial=$SB_SS_DEFAULT_METHOD
+    _title='选择 Shadowsocks 加密方式'
+    if [ "$1" = edit ]; then
+        if _sb_ss_method_valid "${2:-}"; then
+            _initial=$2
+        else
+            _title="$_title（当前方式未知或不受支持）"
+        fi
+    fi
+    _items=
+    _index=1
+    _n=0
+    for _m in $SB_SS_METHODS; do
+        _label=$_m
+        _n=$((_n + 1))
+        [ "$_m" != "$_initial" ] || _index=$_n
+        if [ "$1" = add ] && [ "$_m" = "$SB_SS_DEFAULT_METHOD" ]; then
+            _label="$_label（默认）"
+        elif [ "$1" = edit ] && [ "$_m" = "${2:-}" ]; then
+            _label="$_label（当前配置）"
+        fi
+        _items="${_items}${_items:+
+}$_m|$_label"
+    done
+    if ! _tui_choose_arrows "$_items" "$_index" "$_title"; then
+        printf '\n%s\n' "$_title"
+        TUI_ONEKEY=0
+        tui_choose "$_items" "返回"
+    fi
+    [ "$TUI_KEY" != back ]
+}
+
 _tui_add_instance() { # 协议
-    local _t _port _sni _pw _uuid _cc _m
+    local _t _port _sni _pw _uuid _cc _prompt _input_mode
     _t=$1
     _tui_sb_managed || return 0
     _tui_need_root || return 0
@@ -3228,11 +3318,15 @@ _tui_add_instance() { # 协议
         tui_ask "congestion-control（cubic、new_reno、bbr，留空使用默认）："
         [ -z "$TUI_IN" ] || set -- "$@" --congestion-control "$TUI_IN"
     fi
+    _prompt='密码或密钥（留空自动生成）：'
+    _input_mode=
     if [ "$_t" = shadowsocks ]; then
-        tui_ask "method（留空使用默认 $SB_SS_DEFAULT_METHOD）："
-        [ -z "$TUI_IN" ] || set -- "$@" --method "$TUI_IN"
+        _tui_ss_choose_method add || return 0
+        set -- "$@" --method "$TUI_KEY"
+        _input_mode=require-input
+        _prompt="$TUI_KEY 密钥（$(_sb_secret_hint "$(_sb_secret_kind shadowsocks "$TUI_KEY")")，留空自动生成）："
     fi
-    tui_read_secret "密码或密钥（留空自动生成）：" || { _tui_wait; return 0; }
+    tui_read_secret "$_prompt" "$_input_mode" || { _tui_wait; return 0; }
     _pw=$TUI_SECRET
     TUI_SECRET=
     if [ -z "$_pw" ]; then
@@ -3277,7 +3371,7 @@ _tui_inst_header() { # FILE
 
 # 修改动作, 取消（留空）不改变任何东西
 _tui_inst_edit() { # ID KEY
-    local _pw _m
+    local _pw _m _current
     case $2 in
         port|server-name|congestion-control)
             _tui_need_root || return 0
@@ -3330,10 +3424,15 @@ _tui_inst_edit() { # ID KEY
             ;;
         method)
             _tui_need_root || return 0
-            tui_ask "method（$SB_SS_METHODS，留空取消）："
-            _m=$TUI_IN
-            [ -n "$_m" ] || return 0
-            tui_read_secret "该 method 的密钥（留空自动生成）：" || { _tui_wait; return 0; }
+            _current=$(kv_get "$(state_instances_dir)/$1.conf" credential.method)
+            _tui_ss_choose_method edit "$_current" || return 0
+            _m=$TUI_KEY
+            if [ "$_m" = "$_current" ]; then
+                printf '\n已选当前加密方式 %s\n' "$_m"
+                tui_choose "rotate|更换密钥" "保留现有密钥并返回"
+                [ "$TUI_KEY" = rotate ] || return 0
+            fi
+            tui_read_secret "$_m 密钥（$(_sb_secret_hint "$(_sb_secret_kind shadowsocks "$_m")")，留空自动生成）：" require-input || { _tui_wait; return 0; }
             _pw=$TUI_SECRET
             TUI_SECRET=
             if [ -z "$_pw" ]; then

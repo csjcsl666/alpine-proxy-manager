@@ -218,7 +218,7 @@ assert_not_contains "用户密码没有出现在输出中" "$out" "$PWV"
 assert_contains "说明使用了用户提供的值" "$out" "已使用你提供的值"
 out=$(T '2\n3\n3\n20600\n\n\nbbr\n\n0\n0\n')
 assert_eq "TUIC 拥塞控制" bbr "$(kv_get "$(INST TUIC-01)" transport.congestion_control)"
-out=$(T '2\n4\n4\n20700\n\n\n0\n0\n')
+out=$(T '2\n4\n4\n20700\n1\n\n0\n0\n')
 assert_eq "Shadowsocks 默认 method" 2022-blake3-aes-128-gcm "$(kv_get "$(INST Shadowsocks-01)" credential.method)"
 
 # 内核禁用 IPv6 (没有 /proc/net/if_inet6): TUI 添加的实例只监听 IPv4, 命令行的默认值不变
@@ -302,7 +302,7 @@ out=$(T '2\n4\n4\n11111111-2222-4333-8444-666666666666\n\n0\n0\n0\n')
 assert_eq "TUIC 修改 UUID" 11111111-2222-4333-8444-666666666666 "$(kv_get "$(INST TUIC-01)" credential.uuid)"
 out=$(T '2\n4\n5\nnew_reno\n\n0\n0\n0\n')
 assert_eq "TUIC 修改拥塞控制" new_reno "$(kv_get "$(INST TUIC-01)" transport.congestion_control)"
-out=$(T '2\n3\n3\n2022-blake3-aes-256-gcm\n\ny\n\n0\n0\n0\n')
+out=$(T '2\n3\n3\n2\n\n0\n0\n0\n')
 assert_eq "Shadowsocks 修改 method 与密钥" 2022-blake3-aes-256-gcm "$(kv_get "$(INST Shadowsocks-01)" credential.method)"
 
 # 启用与禁用: 运行中且还有其他启用实例时先提示会重启 sing-box

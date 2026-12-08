@@ -373,6 +373,7 @@ proxy-manager sing-box set ID handshake-server 域名 [端口] | short-id 十六
 - 实例以 ID 命名 例如 AnyTLS-01 AnyTLS-02 Hysteria2-01 每个实例有自己的端口与凭据
 - 端口冲突按 协议 地址 端口 判断 AnyTLS 使用 TCP Hysteria2 与 TUIC 使用 UDP Shadowsocks 同时使用 TCP 与 UDP 任何一个传输层冲突都会整体拒绝
 - sing-box 日常管理、状态和诊断显示二进制自报的 Core 版本 更新入口按需显示 APM 推荐版本
+- TUI 添加或修改 Shadowsocks 时用上下方向键及回车选择加密方式 支持 Esc 返回 受限终端可输入编号 修改页标记当前配置
 - TUIC 的凭据是 UUID 加密码 Shadowsocks 的凭据是 method 加密钥 默认 `2022-blake3-aes-128-gcm` 可选 2022-blake3-aes-256-gcm 2022-blake3-chacha20-poly1305 aes-128-gcm aes-256-gcm chacha20-ietf-poly1305 2022 系列要求 base64 编码的 16 或 32 字节密钥
 - VLESS 只有一种组合 原生 TCP 加 REALITY 加 `xtls-rprx-vision` 没有证书 凭据是 UUID 加 REALITY 密钥对 加 short id 私钥自动生成 只保存在服务端的实例文件与运行配置里 任何显示与导出都不包含私钥 手动提供时私钥只能从标准输入读取 并必须同时给出公钥 APM 无法离线核对两者是否配对
 - VLESS 的握手目标是服务端运行时连接的一个真实 TLS 1.3 站点 默认 `www.cloudflare.com` 只是一个可用的默认值 不是推荐 可用 `--handshake-server` 指定 添加时不联网检查 目标不可达时新的客户端无法完成握手 已建立的连接不受影响 客户端的 TLS 服务名必须与服务端一致 所以 VLESS 不支持单独设置客户端 SNI

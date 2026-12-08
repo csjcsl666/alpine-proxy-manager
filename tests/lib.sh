@@ -445,6 +445,9 @@ do_start() {
         grep -q ":$fp" "$conf" && return 1
         grep -q "\"listen_port\": $fp" "$conf" && return 1
     fi
+    if [ "$svc" = sing-box ] && [ -s "$K/fail_method-sing-box" ]; then
+        grep -qF "\"method\": \"$(cat "$K/fail_method-sing-box")\"" "$conf" && return 1
+    fi
     # AnyTLS Gateway 的 start_pre 会先用 -check 校验配置 (桩二进制不解析参数, 这里只检查配置存在且非空)
     [ "$svc" != anytls-socks-gateway ] || [ -s "$conf" ] || return 1
     # sing-box 的 start_pre 会先 check 配置
