@@ -30,7 +30,8 @@ NCBIN=${APM_RL_NC:-nc}
 
 GC=${APM_RL_GC:-off}                    # auto 才会调用 /debug/gc
 DBGPORT=${APM_RL_DBGPORT:-}             # 回环调试监听端口 没有则 GC 不可用
-R_MIN_KB=${APM_RL_R_MIN_KB:-0}          # 安全预留下限 0 表示按上限取 96 MiB 及以下 14 MiB 以上 6 MiB
+R_MIN_KB=${APM_RL_R_MIN_KB:-6144}       # 安全预留下限
+MIN_LIMIT_KB=${APM_RL_MIN_LIMIT_KB:-98304} # 内存上限不超过它时不做准入控制 (64 MiB 实测不达标) 只用于测试时改小
 R_PCT=${APM_RL_R_PCT:-7}               # 安全预留占上限的比例
 CFD_FLOOR_KB=${APM_RL_CFD_FLOOR_KB:-60} # 每个 FD 的内存成本下限 (实测每连接约 111 KiB 含 2 个 FD)
 SPARE=${APM_RL_SPARE:-16}               # 永远保留给 sing-box 内部使用的备用 FD
@@ -66,11 +67,11 @@ TIGHT_MIN=16                            # 收紧幅度小于它不写 避免频�
 
 # 取数值参数 非数字回到默认 避免坏配置让控制器算错
 _num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
-for _n in R_MIN_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT P_EVENT FILE_KEEP_KB FILE_SEEN_KB W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
+for _n in R_MIN_KB MIN_LIMIT_KB R_PCT CFD_FLOOR_KB SPARE INIT_FDS P_HIGH P_CRIT GROW_KB W_GROW W_EVENT P_EVENT FILE_KEEP_KB FILE_SEEN_KB W_STABLE W_CALM W_POSTGC RELAX_INT STEP_MIN STEP_PCT GC_CD0 GC_CD_MAX G_MIN_KB G_MIN_PCT W_PEAK T_REPROBE T_UNKNOWN T_REBASE F0_DEFAULT; do
     eval "_v=\$$_n"
     _num "$_v" && continue
     TUNING_BAD=yes
-    case $_n in R_MIN_KB|FILE_KEEP_KB) eval "$_n=0" ;; *) eval "$_n=1" ;; esac
+    case $_n in R_MIN_KB|MIN_LIMIT_KB|FILE_KEEP_KB) eval "$_n=0" ;; *) eval "$_n=1" ;; esac
 done
 # 采样周期允许小数 非法值回到默认
 for _n in FAST MID SLOW; do
@@ -338,7 +339,7 @@ cmd_status() {
 CUR=0
 cmd_run() {
     local _tick _lastkey _L _lastprobe _prevF _c _F0 _U0 _cfd _Rk _Ls _inst _um _target _step _want _cap
-    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _rmin _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe _t_gcprobe _floor _hold _Ub
+    local _t_tighten _t_relax _t_event _t_calm _t_gc _gc_cd _gc_pre _gc_wait _gcfails _unknown_since _peakT _idle_since _lastmax _settle_until _prs _calm_ok _gmin _initw _uref _t_uref _t_grow _growing _real _t_reprobe _t_gcprobe _floor _hold _Ub
     _tick=$SLOW
     _lastkey=
     _lastprobe=0
@@ -438,7 +439,7 @@ cmd_run() {
                 probe_perm "$TPID"
                 _lastprobe=$NOW
                 find_cgroup
-            elif [ -n "$DEG" ] && [ $((NOW - _lastprobe)) -ge 3000 ]; then
+            elif [ -n "$DEG" ] && [ "$DEG" != small-memory ] && [ $((NOW - _lastprobe)) -ge 3000 ]; then
                 # 降级时每 30 秒重新探测 权限恢复后自动回到生效 顺便再尝试恢复被卡住的限制
                 probe_perm "$TPID" && restore
                 _lastprobe=$NOW
@@ -467,6 +468,11 @@ cmd_run() {
                 degrade no-cgroup
                 [ -z "${CUR:-}" ] || [ "$CUR" = "$ORIG_SOFT" ] || setsoft "$TPID" "$ORIG_SOFT" "$HARD"
                 STATE=unknown
+            elif [ $((CGL / 1024)) -le "$MIN_LIMIT_KB" ]; then
+                degrade small-memory
+                [ -z "${CUR:-}" ] || [ "$CUR" = "$ORIG_SOFT" ] || ! setsoft "$TPID" "$ORIG_SOFT" "$HARD" || CUR=$ORIG_SOFT
+                LK=$((CGL / 1024))
+                STATE=unknown
             elif ! mem_read; then
                 # 内存数据缺失 保持当前限制不放宽 超过 T_UNKNOWN 释放到原值并降级 (避免永久卡低)
                 STATE=unknown
@@ -477,7 +483,7 @@ cmd_run() {
                 fi
             else
                 _unknown_since=0
-                case $DEG in no-memory-data|no-cgroup) undegrade ;; esac
+                case $DEG in no-memory-data|no-cgroup|small-memory) undegrade ;; esac
                 # 代码页工作集 一旦看到代码页记在本 cgroup 就固定预留 之后不因 file_mapped 变小 (缺页风暴) 而撤销
                 # 取固定值而不是实测值 连接同时断开时积压队列被瞬间接入 内存尖峰快于采样 只能提前留出余量
                 if [ "$RESV" -eq 0 ] && [ "$FMK" -ge "$FILE_SEEN_KB" ]; then
@@ -490,12 +496,7 @@ cmd_run() {
                 UK=$((UK + RESV))
                 LK=$((CGL / 1024))
                 _Rk=$((LK * R_PCT / 100))
-                _rmin=$R_MIN_KB
-                if [ "$_rmin" -eq 0 ]; then
-                    # 代码页记在本 cgroup 时已经另有固定预留 不再叠加小档位的加量
-                    if [ "$LK" -le 98304 ] && [ "$RESV" -eq 0 ]; then _rmin=14336; else _rmin=6144; fi
-                fi
-                [ "$_Rk" -ge "$_rmin" ] || _Rk=$_rmin
+                [ "$_Rk" -ge "$R_MIN_KB" ] || _Rk=$R_MIN_KB
                 _Ls=$((LK - _Rk))
                 # 每 FD 成本在线估计 用本轮负载相对最近一次空闲时内存的累计平均 (连接足够多时才估计 且不低于下限) 连接数下降时不更新
                 # 不能相对空载基线 U0 计算 上一轮负载的堆残留会被算到本轮少量连接头上 使 cap_fd 长期塌缩

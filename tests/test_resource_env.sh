@@ -133,6 +133,17 @@ assert_contains "仍然停止控制器" "$(cat "$T_TMP/calls")" "rc-service apm-
 assert_fail "仍然删除服务文件" test -e "$A$RSB_RL_INIT"
 
 # 启用路径: 控制器起得来才写 起不来不留
+# 内存档位门槛
+(
+    FAKEMEM=$((64 * 1048576))
+    env_probe_memory() { ENV_MEM_LIMIT=$FAKEMEM; }
+    core_discover() { CF_VERSION_REPORTED=1.14.6; }
+    out=$(resource_adapter_singbox_dynamic_prereq 2>&1) && exit 1
+    case $out in *"96 MiB"*) exit 0 ;; esac
+    exit 1
+)
+assert_eq "64 MiB 拒绝启用并说明" 0 $?
+
 # Core 版本门槛 1.14.2
 core_discover() { CF_VERSION_REPORTED=$FAKEVER; }
 for v in 1.14.2 1.14.6 1.15.0-alpha.1 2.0.0; do

@@ -11,6 +11,7 @@ PROC=$D/proc
 CG=$D/cg
 RUN=$D/run
 SB=200
+export APM_RL_MIN_LIMIT_KB=0   # 内存档位门槛单独测试 其余用例沿用 64 MiB 场景
 SUP=100
 LOG=$D/rl.log
 mkdir -p "$PROC/$SUP/task/$SUP" "$PROC/$SB/fd" "$CG/x" "$RUN" "$D/bin"
@@ -413,21 +414,20 @@ stop_daemon
 rm -rf "$PROC/$SB/net"
 
 assert_eq "守护脚本语法正确" 0 "$(sh -n "$DAEMON" && echo 0 || echo 1)"
-# ---- 安全预留按档位取值 96 MiB 及以下 14 MiB (V3 实测) 以上 6 MiB 可用参数覆盖 ----
-capfor() { # limit_MiB
-    stop_daemon; rm -f "$RUN/orig" "$RUN/state"
-    echo $(($1 * MIB)) > "$CG/x/memory.max"
-    setstart $((9000 + $1)); setlim 2097151 2097152; setfd 30; setmem 29
-    start_daemon; waitkv limit_kib $(($1 * 1024)) 5; CAPV=$(sget cap_fd)
-}
-# cap_fd = 30 + (上限 - 预留 - 空载 31 MiB) / 60 KiB
-capfor 64; assert_eq "64 MiB 档预留 14 MiB" $((30 + (65536 - 14336 - 31744) / 60)) "$CAPV"
-capfor 128; assert_eq "128 MiB 档预留按 7 percent" $((30 + (131072 - 131072 * 7 / 100 - 31744) / 60)) "$CAPV"
-export APM_RL_R_MIN_KB=6144
-capfor 64; assert_eq "管理员参数覆盖预留" $((30 + (65536 - 6144 - 31744) / 60)) "$CAPV"
-unset APM_RL_R_MIN_KB
-stop_daemon
+# ---- 96 MiB 及以下不做准入控制 限制保持原样 上限调大后恢复 ----
+stop_daemon; rm -f "$RUN/orig" "$RUN/state" "$D/prlimit.calls"
+echo $((64 * MIB)) > "$CG/x/memory.max"
+setstart 6001; setlim 2097151 2097152; setfd 30; setmem 29
+APM_RL_MIN_LIMIT_KB=98304 start_daemon
+waitkv control degraded:small-memory 3 && t_pass "64 MiB 报告降级" || t_fail "64 MiB" "$(sget control)"
+sleep 1
+assert_eq "64 MiB soft 保持原样" 2097151 "$(getsoft)"
+stop_daemon; rm -f "$RUN/orig" "$RUN/state"
 echo "$LIM" > "$CG/x/memory.max"
+setstart 6002
+APM_RL_MIN_LIMIT_KB=98304 start_daemon
+waitkv control effective 3 && t_pass "128 MiB 生效" || t_fail "128 MiB" "$(sget control)"
+stop_daemon
 
 # ---- accept 不退避的 Core 不做准入控制 也不改它的限制 换成支持的版本后恢复 ----
 for v in 1.13.21 1.14.1 garbage; do

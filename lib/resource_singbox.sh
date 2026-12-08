@@ -252,6 +252,11 @@ EOV
 }
 
 resource_adapter_singbox_dynamic_prereq() {
+    env_probe_memory
+    if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ] && [ "$ENV_MEM_LIMIT" -le $((96 * 1048576)) ]; then
+        apm_err "内存上限 $((ENV_MEM_LIMIT / 1048576)) MiB 不超过 96 MiB 主动控制在这一档的实测不达标 保持观察模式"
+        return 1
+    fi
     _rsb_core_backoff_ok || {
         apm_err "当前 sing-box ${CF_VERSION_REPORTED:-版本未知} 不支持主动控制 需要 1.14.2 或更新 (更早版本在连接被限制时会空转并刷满日志) 保持观察模式 APM 不会自动更换 Core"
         return 1
@@ -367,6 +372,10 @@ resource_adapter_singbox_dynamic_enable() {
         case $_ctl in
             degraded:no-prlimit*|degraded:no-permission*|degraded:verify*)
                 apm_err "控制器无法修改 sing-box 的文件描述符限制 ($_ctl) 主动控制没有启用 保持观察模式 APM 不会扩大权限"
+                resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
+                return 1 ;;
+            degraded:small-memory*)
+                apm_err "sing-box 所在 cgroup 的内存上限不超过 96 MiB 主动控制不支持 保持观察模式"
                 resource_adapter_singbox_dynamic_disable >/dev/null 2>&1
                 return 1 ;;
             degraded:core-*)
