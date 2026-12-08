@@ -29,7 +29,7 @@ SRVPID=
 SOCKSPID=
 cleanup() {
     local p
-    for p in $PIDS $SRVPID $SOCKSPID; do kill "$p" 2>/dev/null; done
+    for p in $PIDS $SRVPID $SOCKSPID ${CLIPID:-}; do kill "$p" 2>/dev/null; done
     rm -rf "$W"
 }
 trap cleanup EXIT
@@ -170,15 +170,20 @@ PIDS="$PIDS $!"
 nc -lk -p "$TB" -s 127.0.0.1 -e "$W/hB.sh" > /dev/null 2>&1 &
 PIDS="$PIDS $!"
 sleep 1
+# 客户端随服务端一起重启: 长驻客户端会继续用指向旧服务端进程的 QUIC 会话 (UDP 没有复位通知)
+# 重启后的首个 TUIC 请求因此可能发不到新服务端 与被测的服务端出站行为无关
+CLIPID=
 start_server() {
+    if [ -n "$CLIPID" ]; then kill "$CLIPID" 2>/dev/null || :; wait "$CLIPID" 2>/dev/null || :; fi
     "$B" run -c "$W/server.json" > "$W/server.log" 2>&1 &
     SRVPID=$!
     sleep 3
+    "$B" run -c "$W/client.json" >> "$W/client.log" 2>&1 &
+    CLIPID=$!
+    sleep 2
 }
 start_server
-"$B" run -c "$W/client.json" > "$W/client.log" 2>&1 &
-PIDS="$PIDS $!"
-sleep 4
+sleep 2
 
 fail=0
 # probe 阶段: 并行对每个 实例 目标 发送带唯一标记的请求, 结果写入文件
