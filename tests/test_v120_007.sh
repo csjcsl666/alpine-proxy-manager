@@ -118,7 +118,17 @@ assert_eq "改名后文件权限仍为 600" "600" "$(stat -c %a "$A/etc/alpine-p
 assert_eq "改名后读取新名称" "香港中转" "$(_agw_get "$A/etc/alpine-proxy-manager/anytlsgw.conf" 3 name)"
 
 # 安装入口支持 Fragment -> 线路名称
-assert_contains "install 分支读取 TUI_SK_FRAG" "$(sed -n '3282,3315p' "$T_ROOT/lib/tui.sh")" "TUI_SK_FRAG"
-assert_contains "install 分支传递 --name" "$(sed -n '3282,3315p' "$T_ROOT/lib/tui.sh")" "--name"
+assert_contains "install 分支读取 TUI_SK_FRAG" "$(sed -n '3325,3375p' "$T_ROOT/lib/tui.sh")" "TUI_SK_FRAG"
+assert_contains "install 分支传递 --name" "$(sed -n '3325,3375p' "$T_ROOT/lib/tui.sh")" "--name"
+
+# 窄终端长中文名称截断 (保留 ID/端口/完整出口地址)
+_agw_set_opt_key "$A/etc/alpine-proxy-manager/anytlsgw.conf" "listener.1.name" "这是一个非常非常长的中文线路名称用来测试窄终端截断"
+narrow_out=$(APM_TUI_COLS=50 _tui_agw_list_pretty)
+assert_contains "窄终端截断保留省略号" "$narrow_out" "…"
+assert_contains "窄终端截断保留端口与完整地址" "$narrow_out" "10001 → 192.0.2.10:443"
+
+# 极窄终端 (32 列) 自动缩进续行, 不截断地址
+wrap_out=$(APM_TUI_COLS=32 _tui_agw_list_pretty)
+assert_contains "极窄终端自动续行保留完整地址" "$wrap_out" "     10001 → 192.0.2.10:443"
 
 t_done

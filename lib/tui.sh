@@ -3034,8 +3034,45 @@ tui_agw_client_menu() {
     done
 }
 
+_tui_agw_trunc_name() { # NAME MAX_COLS (按 UTF-8 显示列宽安全截断, 保留完整字符)
+    printf '%s' "$1" | od -An -v -tx1 | LC_ALL=C awk -v max="$2" '
+        BEGIN { hex = "0123456789abcdef"; n = 0; w = 0; out = ""; trunc = 0 }
+        function hv(c, p) { p = index(hex, tolower(c)); return p > 0 ? p - 1 : -1 }
+        { for (i = 1; i <= NF; i++) b[++n] = hv(substr($i,1,1))*16 + hv(substr($i,2,1)) }
+        END {
+            if (max < 2) { exit 0 }
+            total = 0
+            for (i = 1; i <= n; ) {
+                x = b[i]
+                if (x < 128) { cl = 1; cw = 1 }
+                else if (x >= 194 && x <= 223) { cl = 2; cw = 1 }
+                else if (x >= 224 && x <= 239) { cl = 3; cw = 2 }
+                else { cl = 4; cw = 2 }
+                total += cw
+                i += cl
+            }
+            if (total <= max) {
+                for (i = 1; i <= n; i++) printf "%c", b[i]
+                exit 0
+            }
+            lim = max - 1
+            for (i = 1; i <= n; ) {
+                x = b[i]
+                if (x < 128) { cl = 1; cw = 1 }
+                else if (x >= 194 && x <= 223) { cl = 2; cw = 1 }
+                else if (x >= 224 && x <= 239) { cl = 3; cw = 2 }
+                else { cl = 4; cw = 2 }
+                if (w + cw > lim) { break }
+                for (j = 0; j < cl && (i + j) <= n; j++) printf "%c", b[i + j]
+                w += cw
+                i += cl
+            }
+            printf "\342\200\246"
+        }'
+}
+
 _tui_agw_list_pretty() {
-    local _f _ids _n _id _l _s _nm _lp
+    local _f _ids _n _id _l _s _nm _lp _cols _fixed _max_nm
     _f=$(_agw_state)
     _ids=$(_agw_ids "$_f" 2>/dev/null)
     _n=$(printf '%s\n' "$_ids" | grep -c . || true)
@@ -3043,6 +3080,8 @@ _tui_agw_list_pretty() {
         printf '当前线路：无\n'
         return 0
     fi
+    _cols=${APM_TUI_COLS:-${TUI_COLS:-80}}
+    case $_cols in ''|*[!0-9]*) _cols=80 ;; esac
     printf '当前线路：%s 条\n' "$_n"
     if [ "$_n" -gt 0 ]; then
         printf '\n'
@@ -3052,7 +3091,15 @@ _tui_agw_list_pretty() {
             _s=$(_agw_get "$_f" "$_id" socks_server)
             _nm=$(_agw_get "$_f" "$_id" name)
             if [ -n "$_nm" ]; then
-                printf '  %s. [%s] %s → %s\n' "$_id" "$_nm" "$_lp" "$_s"
+                # 预留: "  <id>. [] <lp> → <server>" (箭头约占 1-2 列, 保守按 2 列算)
+                _fixed=$((2 + ${#_id} + 2 + 2 + 1 + ${#_lp} + 4 + ${#_s}))
+                _max_nm=$((_cols - _fixed))
+                if [ "$_max_nm" -ge 4 ]; then
+                    _nm=$(_tui_agw_trunc_name "$_nm" "$_max_nm")
+                    printf '  %s. [%s] %s → %s\n' "$_id" "$_nm" "$_lp" "$_s"
+                else
+                    printf '  %s. [%s]\n     %s → %s\n' "$_id" "$_nm" "$_lp" "$_s"
+                fi
             else
                 printf '  %s. %s → %s\n' "$_id" "$_lp" "$_s"
             fi

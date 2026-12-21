@@ -110,4 +110,42 @@ wait "$_dpid" 2>/dev/null || :
 sleep 1
 assert_fail "TERM 后 daemon.pid 已清理" test -e "$A/run/apm-sbhealth/daemon.pid"
 
+# 9. 回归: 逐 Profile 授权 failover 联动 (未授权绝不 switch, 显式 fo 才 switch/reset)
+FO_LOG="$T_TMP/fo.log"
+: > "$FO_LOG"
+MOCK_FO="$T_TMP/mock_fo.sh"
+cat > "$MOCK_FO" <<EOF
+#!/bin/sh
+printf '%s %s\n' "\$1" "\$2" >> "$FO_LOG"
+exit 0
+EOF
+chmod +x "$MOCK_FO"
+cat > "$A/etc/sing-box/config.json" <<'EOF'
+{
+  "outbounds": [
+    { "type": "socks", "tag": "apm-socks-node1" },
+    { "type": "socks", "tag": "apm-socks-node3" }
+  ],
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:29123",
+      "secret": "0123456789abcdef0123456789abcdef"
+    }
+  }
+}
+EOF
+printf 'node3 on 0 fo\n' > "$A/run/apm-sbhealth/profiles"
+rm -f "$A/run/apm-sbhealth/"*.state
+printf 'fail\n' > "$MOCK_MODE_FILE"
+APM_SBH_ACTIVE_FAILOVER_CMD="$MOCK_FO" APM_SBH_ACTIVE_ONCE=1 sh "$T_ROOT/lib/sbhealth-active.sh"
+APM_SBH_ACTIVE_FAILOVER_CMD="$MOCK_FO" APM_SBH_ACTIVE_ONCE=1 sh "$T_ROOT/lib/sbhealth-active.sh"
+assert_contains "未授权 node1 保持 exit=socks" "$(cat "$A/run/apm-sbhealth/apm-socks-node1.state")" "exit=socks"
+assert_contains "已授权 node3 切换为 exit=direct" "$(cat "$A/run/apm-sbhealth/apm-socks-node3.state")" "exit=direct"
+assert_not_contains "未授权 node1 从未触发 switch" "$(cat "$FO_LOG")" "switch apm-socks-node1"
+assert_contains "已授权 node3 触发 switch" "$(cat "$FO_LOG")" "switch apm-socks-node3"
+printf 'ok\n' > "$MOCK_MODE_FILE"
+APM_SBH_ACTIVE_FAILOVER_CMD="$MOCK_FO" APM_SBH_ACTIVE_ONCE=1 sh "$T_ROOT/lib/sbhealth-active.sh"
+assert_contains "已授权 node3 恢复后回到 exit=socks" "$(cat "$A/run/apm-sbhealth/apm-socks-node3.state")" "exit=socks"
+assert_contains "已授权 node3 恢复后触发 reset" "$(cat "$FO_LOG")" "reset apm-socks-node3"
+
 t_done

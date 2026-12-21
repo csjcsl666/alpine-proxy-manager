@@ -39,6 +39,11 @@ assert_eq() {
     if [ "$2" = "$3" ]; then t_pass "$1"; else t_fail "$1" "期望: [$2]" "实际: [$3]"; fi
 }
 
+# assert_ne NAME UNEXPECTED ACTUAL
+assert_ne() {
+    if [ "$2" != "$3" ]; then t_pass "$1"; else t_fail "$1" "不应等于: [$2]" "实际: [$3]"; fi
+}
+
 # assert_contains NAME HAYSTACK NEEDLE (固定字符串)
 assert_contains() {
     case $2 in

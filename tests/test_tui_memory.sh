@@ -61,7 +61,7 @@ assert_contains "未知: 如实说明" "$(res "$F3")" "内存：未知"
 assert_contains "资源页仍列出 Core 进程指标" "$(res "$F1")" "Snell：没有运行进程"
 
 # ---- 刷新开关与降级 ----
-tickinit() { ( export "$@"; _tui_init; _tui_tick_init; printf '%s' "$TUI_TICK_ON" ); }
+tickinit() { ( export "$@"; _tui_init; _tui_tick_init </dev/null; printf '%s' "$TUI_TICK_ON" ); }
 assert_eq "测试环境默认不刷新 (非终端)" 0 "$(APM_TUI_ANSI=1 tickinit LINES=40)"
 assert_eq "APM_TUI_REFRESH=0 关闭" 0 "$(tickinit APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=40 APM_TUI_REFRESH=0)"
 assert_eq "非法间隔关闭" 0 "$(tickinit APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=40 APM_TUI_REFRESH=abc)"
@@ -69,9 +69,9 @@ assert_eq "ANSI 关闭时不刷新" 0 "$(tickinit APM_TUI_ANSI=0 APM_TUI_TEST_TT
 assert_eq "终端太矮不刷新 (提示符在第 20 行)" 0 "$(tickinit APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=20 APM_TUI_REFRESH=2)"
 assert_eq "刚好差一行不刷新" 0 "$(tickinit APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=21 APM_TUI_REFRESH=2)"
 assert_eq "标准 24 行终端可以刷新" 1 "$(tickinit APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=24 APM_TUI_REFRESH=2)"
-assert_eq "24 行加非 root 警告和重绘提示 (提示符第 22 行) 仍可刷新" 1 "$( ( export APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=24 APM_TUI_REFRESH=2; _tui_init; _tui_tick_init 22; printf '%s' "$TUI_TICK_ON" ) )"
-assert_eq "提示符在第 23 行时 24 行终端仍可刷新" 1 "$( ( export APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=24 APM_TUI_REFRESH=2; _tui_init; _tui_tick_init 23; printf '%s' "$TUI_TICK_ON" ) )"
-assert_eq "提示符在第 24 行时 24 行终端不刷新 (必须留一行余量)" 0 "$( ( export APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=24 APM_TUI_REFRESH=2; _tui_init; _tui_tick_init 24; printf '%s' "$TUI_TICK_ON" ) )"
+assert_eq "24 行加非 root 警告和重绘提示 (提示符第 22 行) 仍可刷新" 1 "$( ( export APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=24 APM_TUI_REFRESH=2; _tui_init; _tui_tick_init 22 </dev/null; printf '%s' "$TUI_TICK_ON" ) )"
+assert_eq "提示符在第 23 行时 24 行终端仍可刷新" 1 "$( ( export APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=24 APM_TUI_REFRESH=2; _tui_init; _tui_tick_init 23 </dev/null; printf '%s' "$TUI_TICK_ON" ) )"
+assert_eq "提示符在第 24 行时 24 行终端不刷新 (必须留一行余量)" 0 "$( ( export APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=24 APM_TUI_REFRESH=2; _tui_init; _tui_tick_init 24 </dev/null; printf '%s' "$TUI_TICK_ON" ) )"
 assert_eq "行数未知不刷新" 0 "$(tickinit APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES= APM_TUI_REFRESH=2)"
 assert_eq "条件满足时开启" 1 "$(tickinit APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=40 APM_TUI_REFRESH=2)"
 assert_eq "间隔最小为 2 秒" 2 "$( ( export APM_TUI_ANSI=1 APM_TUI_TEST_TTY=1 LINES=40 APM_TUI_REFRESH=1; _tui_init; _tui_tick_init; printf '%s' "$TUI_TICK_SEC" ) )"
@@ -134,12 +134,12 @@ assert_contains "24 行: 初始内存行" "$(cap)" "内存：11 / 128 MiB"
 assert_contains "24 行: 提示符完整在屏幕内" "$(cap)" "请选择："
 P0=$(pcount)
 # 键入但不回车, 数据变化, 等一个刷新周期: 内存行更新且已键入的字符还在
-tmux send-keys -t "$TS" 1
+tmux send-keys -t "$TS" 3
 setmem 35
 sleep 3.5
 c=$(cap)
 assert_eq "24 行: 空闲后内存行已刷新且仍在第 7 行" "内存：35 / 128 MiB" "$(memrow)"
-assert_contains "24 行: 已键入的字符没有丢" "$c" "请选择：1"
+assert_contains "24 行: 已键入的字符没有丢" "$c" "请选择：3"
 assert_eq "24 行: 只有一个请选择提示" 1 "$(printf '%s\n' "$c" | grep -c '请选择')"
 assert_eq "24 行: 菜单没有被重复打印" 1 "$(printf '%s\n' "$c" | grep -c '^1\. Snell')"
 # 多个刷新周期后进程数不增长
@@ -147,20 +147,20 @@ setmem 36
 sleep 4.5
 assert_eq "24 行: 多次刷新后进程数不增长" "$P0" "$(pcount)"
 assert_eq "24 行: 持续刷新" "内存：36 / 128 MiB" "$(memrow)"
-# 有效输入: 之前键入的 1 加回车进入 Snell, 子菜单不被主菜单刷新改写
+# 有效输入: 之前键入的 3 加回车进入 AnyTLS Gateway (Snell 未安装按 V120-002 直达安装向导), 子菜单不被主菜单刷新改写
 tmux send-keys -t "$TS" Enter
 sleep 0.8
 setmem 90
 sleep 4.5
 c=$(cap)
-assert_contains "24 行: 进入了 Snell" "$c" " Snell"
+assert_contains "24 行: 进入了 AnyTLS Gateway" "$c" "AnyTLS Gateway"
 assert_not_contains "24 行: 子菜单没有被写入内存行" "$c" "内存：90"
 tmux send-keys -t "$TS" 0 Enter
 sleep 3.5
 assert_eq "24 行: 返回主菜单后继续刷新" "内存：90 / 128 MiB" "$(memrow)"
 # 无效输入: 清屏重绘 加一行提示, 刷新继续, 不丢输入 不错位 不滚屏
 tmux send-keys -t "$TS" x Enter
-sleep 0.8
+sleep 1.2
 c=$(cap)
 assert_contains "24 行: 无效输入有提示" "$c" "输入无效，请重新选择。"
 assert_eq "24 行: 无效输入后内存行仍在第 7 行" "内存：90 / 128 MiB" "$(memrow)"

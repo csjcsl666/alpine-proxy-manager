@@ -53,18 +53,36 @@ _sbh_act_probe_once() { # port secret tag url timeout_ms -> stdout HTTP response
         "$_t" "$_eu" "$_to" "$SBH_API_HOST" "$_s" | nc -w "$_wsec" "$SBH_API_HOST" "$_p" 2>/dev/null
 }
 
-_sbh_act_write_state() { # tag state reason fails ts
-    local _f _tmp
+_sbh_act_write_state() { # tag state reason fails ts [exit_mode]
+    local _f _tmp _ex
     _f=$SBH_RUN/$1.state
+    _ex=${6:-socks}
     _tmp=$_f.tmp.$$
     {
         printf 'state=%s\n' "$2"
         printf 'reason=%s\n' "$3"
         printf 'fails=%s\n' "$4"
         printf 'ts=%s\n' "$5"
-        printf 'exit=socks\n'
+        printf 'exit=%s\n' "$_ex"
         printf 'engine=active\n'
     } > "$_tmp" && mv -f -- "$_tmp" "$_f"
+}
+
+_sbh_act_fo_on() { # profile_name -> 0 if explicitly authorized for failover
+    [ -r "$SBH_RUN/profiles" ] || return 1
+    awk -v n="$1" '$1==n && $2=="on" && $4=="fo" { found=1 } END { exit found ? 0 : 1 }' "$SBH_RUN/profiles" 2>/dev/null
+}
+
+_sbh_act_failover() { # switch|reset port secret tag -> 0 on success
+    local _cmd _p _s _t _fo_sh
+    _cmd=$1; _p=$2; _s=$3; _t=$4
+    if [ -n "${APM_SBH_ACTIVE_FAILOVER_CMD:-}" ]; then
+        "$APM_SBH_ACTIVE_FAILOVER_CMD" "$_cmd" "$_t"
+        return $?
+    fi
+    _fo_sh=${APM_HOME:-/usr/local/lib/alpine-proxy-manager/current}/lib/sbhealth-failover.sh
+    [ -r "$_fo_sh" ] || return 1
+    SBH_API_PORT=$_p SBH_API_SECRET=$_s SBH_DIR=$SBH_RUN sh "$_fo_sh" "$_cmd" "$_t"
 }
 
 _sbh_act_update_hist() { # name kind ts (fault|recovery)
@@ -104,13 +122,20 @@ sbh_active_sweep() { # 单轮主动探测 (供常驻循环与测试直接复用)
         _sf=$SBH_RUN/$_tag.state
         _prev=$(sed -n 's/^state=//p' "$_sf" 2>/dev/null | head -n 1)
         _fails=$(sed -n 's/^fails=//p' "$_sf" 2>/dev/null | head -n 1)
+        _exit=$(sed -n 's/^exit=//p' "$_sf" 2>/dev/null | head -n 1)
+        [ -n "${_exit:-}" ] || _exit=socks
         case ${_fails:-} in ''|*[!0-9]*) _fails=0 ;; esac
         _resp=$(_sbh_act_probe_once "$_port" "$_sec" "$_tag" "$_url" "$SBH_ACTIVE_TIMEOUT")
         if printf '%s' "$_resp" | head -n 1 | grep -q ' 200 ' && printf '%s' "$_resp" | grep -Eq '"delay":[[:space:]]*[0-9]+'; then
+            if [ "$_exit" = direct ]; then
+                if _sbh_act_failover reset "$_port" "$_sec" "$_tag"; then
+                    _exit=socks
+                fi
+            fi
             if [ "$_prev" = unhealthy ] || [ "$_prev" = degraded ]; then
                 _sbh_act_update_hist "$_n" recovery "$_now"
             fi
-            _sbh_act_write_state "$_tag" healthy ok 0 "$_now"
+            _sbh_act_write_state "$_tag" healthy ok 0 "$_now" "$_exit"
         else
             _fails=$((_fails + 1))
             if [ "$_fails" -ge "$SBH_ACTIVE_FAIL_THRESH" ]; then
@@ -119,19 +144,39 @@ sbh_active_sweep() { # 单轮主动探测 (供常驻循环与测试直接复用)
                 if [ "$_prev" != unhealthy ]; then
                     _sbh_act_update_hist "$_n" fault "$_now"
                 fi
+                if [ "$_exit" != direct ] && _sbh_act_fo_on "$_n"; then
+                    if _sbh_act_failover switch "$_port" "$_sec" "$_tag"; then
+                        _exit=direct
+                    fi
+                fi
             else
                 _newst=degraded
                 _reason=probe_failed
             fi
-            _sbh_act_write_state "$_tag" "$_newst" "$_reason" "$_fails" "$_now"
+            _sbh_act_write_state "$_tag" "$_newst" "$_reason" "$_fails" "$_now" "$_exit"
         fi
     done
     return 0
 }
 
+sbh_active_reset_all() {
+    local _port _sec _sf _tag _ex
+    _port=$(sed -n 's/.*"external_controller": *"127\.0\.0\.1:\([0-9][0-9]*\)".*/\1/p' "$SB_CONF" 2>/dev/null | head -n 1)
+    _sec=$(sed -n 's/.*"secret": *"\([0-9a-f]*\)".*/\1/p' "$SB_CONF" 2>/dev/null | head -n 1)
+    [ -n "$_port" ] && [ -n "$_sec" ] || return 0
+    for _sf in "$SBH_RUN"/apm-socks-*.state; do
+        [ -f "$_sf" ] || continue
+        _ex=$(sed -n 's/^exit=//p' "$_sf" 2>/dev/null | head -n 1)
+        if [ "$_ex" = direct ]; then
+            _tag=${_sf##*/}; _tag=${_tag%.state}
+            _sbh_act_failover reset "$_port" "$_sec" "$_tag" >/dev/null 2>&1 || :
+        fi
+    done
+}
+
 sbh_active_run() {
     _sbh_spid=
-    trap '[ -z "${_sbh_spid:-}" ] || kill "$_sbh_spid" 2>/dev/null || :; rm -f -- "$SBH_RUN/daemon.pid" "$SBH_RUN/connected" "$SBH_RUN/engine"; exit 0' TERM INT EXIT
+    trap '[ -z "${_sbh_spid:-}" ] || kill "$_sbh_spid" 2>/dev/null || :; sbh_active_reset_all || :; rm -f -- "$SBH_RUN/daemon.pid" "$SBH_RUN/connected" "$SBH_RUN/engine"; exit 0' TERM INT EXIT
     printf '%s\n' "$$" > "$SBH_RUN/daemon.pid" || { printf "无法写入 %s\n" "$SBH_RUN" >&2; exit 1; }
     printf 'active\n' > "$SBH_RUN/engine"
     while :; do
