@@ -113,7 +113,7 @@ echo "simulated apk failure" >&2
 exit 1
 EOF
     chmod +x "$EMPTY/apk"
-    if PATH="$EMPTY" sh -c '. "$1/lib/common.sh"; . "$1/lib/client.sh"; client_dep_ensure prlimit util-linux-misc "test" "prlimit" "--version" "fallback"' _ "$SRC" </dev/null; then
+    if PATH="$EMPTY:/bin:/usr/bin" /bin/sh -c '. "$1/lib/common.sh"; . "$1/lib/client.sh"; client_dep_ensure prlimit_nonexistent_test util-linux-misc "test" "prlimit_nonexistent_test" "--version" "fallback"' _ "$SRC" </dev/null; then
         fail "apk failure should return non-zero"
     else
         pass "apk failure degrades cleanly (non-zero return)"
@@ -472,7 +472,8 @@ EOF
     JSON_SHA_BEFORE=$(sha256sum "$SYS/etc/anytls-socks-gateway/config.json" | awk '{print $1}')
     JSON_MTIME_BEFORE=$(stat -c %Y "$SYS/etc/anytls-socks-gateway/config.json")
 
-    # Rename metadata while gateway is running
+    # Rename metadata while gateway is running (real _agw_begin + txn_commit path)
+    core_discover() { CF_INSTALLED=yes; CF_MANAGED=yes; CF_DEPLOYMENT=managed; CF_VERSION_REPORTED=v0.1.0; }
     agw_listener_rename 1 "香港中转"
     JSON_SHA_AFTER=$(sha256sum "$SYS/etc/anytls-socks-gateway/config.json" | awk '{print $1}')
     JSON_MTIME_AFTER=$(stat -c %Y "$SYS/etc/anytls-socks-gateway/config.json")
