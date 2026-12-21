@@ -68,7 +68,13 @@ sbh_engine_cmd() { # [status | passive | active]
     _f=$(_sbh_conf)
     sbh_conf_set monitor_engine "$_want" || return 1
     if [ -f "$(env_path "$SBH_INIT")" ] && _sbh_rc status >/dev/null 2>&1; then
-        _sbh_rc restart >/dev/null 2>&1 || :
+        if ! _sbh_rc restart >/dev/null 2>&1; then
+            apm_err "监控配置已更新，但重启 $SBH_SVC 失败，请手动执行 rc-service $SBH_SVC restart 并查看日志"
+            return 1
+        fi
+    else
+        _sb_say "监控配置已保存为 $_want；$SBH_SVC 当前未运行，下次启动时生效"
+        return 0
     fi
     if [ "$_want" = active ]; then
         _sb_say "已切换为主动健康监控模式（与被动模式互斥，退出 TUI 后持续周期探测，不触发未经授权的 DIRECT 回退）"
@@ -425,7 +431,11 @@ sbh_cli() {
     case $_sub in
         run)
             if [ "$(sbh_monitor_engine)" = active ]; then
-                exec sh "$APM_HOME/lib/sbhealth-active.sh"
+                _blk=$(sbh_active_blocker 2>/dev/null) || _blk=
+                if [ -z "$_blk" ]; then
+                    exec sh "$APM_HOME/lib/sbhealth-active.sh"
+                fi
+                printf 'apm-sbhealth: 主动健康监控条件不满足（%s），安全回退被动模式\n' "$_blk" >&2
             fi
             exec sh "$APM_HOME/lib/sbhealth-daemon.sh"
             ;;

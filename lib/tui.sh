@@ -3039,6 +3039,10 @@ _tui_agw_list_pretty() {
     _f=$(_agw_state)
     _ids=$(_agw_ids "$_f" 2>/dev/null)
     _n=$(printf '%s\n' "$_ids" | grep -c . || true)
+    if [ "$_n" -eq 0 ]; then
+        printf '当前线路：无\n'
+        return 0
+    fi
     printf '当前线路：%s 条\n' "$_n"
     if [ "$_n" -gt 0 ]; then
         printf '\n'
@@ -3146,6 +3150,7 @@ rename|修改线路名称" "返回"
                         fi
                     else
                         tui_ask "线路名称 [$_frag]（回车采用建议名，可改写）："
+                        if [ "${TUI_EOF:-0}" = 1 ]; then continue; fi
                         _name=${TUI_IN:-$_frag}
                         set -- "$@" --name "$_name"
                     fi
@@ -3285,13 +3290,23 @@ uninstall|卸载"
                     _tui_do agw_cli install
                 else
                     _srv=$TUI_SK_HOST
+                    _frag=${TUI_SK_FRAG:-}
                     _tui_socks_port "SOCKS5 出口端口："
                     _port=$TUI_SK_PORT
                     _tui_socks_auth "SOCKS5 用户名：" "SOCKS5 密码（输入不回显）：" 0 || { _tui_socks_clear; _tui_wait; continue; }
                     _user=$TUI_SK_USER
                     _pw=$TUI_SK_PASS
                     _tui_socks_clear
-                    _tui_do_secret "$_pw" agw_cli install --socks-server "$_srv" --socks-port "$_port" --socks-username "$_user" --socks-password-stdin
+                    if [ -n "$_frag" ]; then
+                        tui_ask "线路名称 [$_frag]（回车保留，可改写）："
+                        _name=${TUI_IN:-$_frag}
+                    else
+                        tui_ask "线路名称（选填，回车跳过）："
+                        _name=$TUI_IN
+                    fi
+                    set -- --socks-server "$_srv" --socks-port "$_port" --socks-username "$_user" --socks-password-stdin
+                    [ -z "$_name" ] || set -- "$@" --name "$_name"
+                    _tui_do_secret "$_pw" agw_cli install "$@"
                     _pw=
                 fi
                 _tui_page

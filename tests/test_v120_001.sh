@@ -84,4 +84,30 @@ sh "$T_ROOT/lib/sbhealth-active.sh"
 assert_contains "恢复后回到 healthy" "$(cat "$A/run/apm-sbhealth/apm-socks-node1.state")" "state=healthy"
 assert_contains "历史记录写入 last_recovery" "$(cat "$A/var/lib/sing-box/apm-health/node1.hist")" "last_recovery="
 
+# 5. 回归: lib/sbhealth-active.sh 不使用 gawk 扩展 strtonum
+assert_eq "sbhealth-active.sh 不依赖 gawk strtonum" 0 "$(grep -c 'strtonum' "$T_ROOT/lib/sbhealth-active.sh" || true)"
+
+# 6. 回归: 非 200 状态码即使响应体包含 "delay" 也必须判定失败
+MOCK_BAD_STATUS="$T_TMP/mock_bad_status.sh"
+cat > "$MOCK_BAD_STATUS" <<'EOF'
+#!/bin/sh
+printf 'HTTP/1.1 500 Internal Server Error\r\n\r\n{"delay":123}'
+EOF
+chmod +x "$MOCK_BAD_STATUS"
+APM_SBH_ACTIVE_HTTP_CMD="$MOCK_BAD_STATUS" APM_SBH_ACTIVE_ONCE=1 sh "$T_ROOT/lib/sbhealth-active.sh"
+assert_contains "HTTP 500 含 delay 仍判为失败" "$(cat "$A/run/apm-sbhealth/apm-socks-node1.state")" "state=degraded"
+
+# 7. 回归: _sbh_act_url_enc 正确编码 URL (POSIX awk, 无 gawk 依赖)
+enc_out=$(sh -c "$(sed -n '/^_sbh_act_url_enc()/,/^}/p' "$T_ROOT/lib/sbhealth-active.sh"); _sbh_act_url_enc 'https://www.gstatic.com/generate_204'")
+assert_eq "URL 编码结果正确" "https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" "$enc_out"
+
+# 8. 回归: sbh_active_run 收到 TERM 后清理子进程 sleep 且删除 pidfile
+APM_SBH_ACTIVE_INTERVAL=30 APM_SBH_ACTIVE_ONCE=0 sh "$T_ROOT/lib/sbhealth-active.sh" &
+_dpid=$!
+sleep 1
+kill -TERM "$_dpid" 2>/dev/null || :
+wait "$_dpid" 2>/dev/null || :
+sleep 1
+assert_fail "TERM 后 daemon.pid 已清理" test -e "$A/run/apm-sbhealth/daemon.pid"
+
 t_done

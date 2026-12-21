@@ -23,29 +23,34 @@ mkdir -p -- "$SBH_RUN" "$SBH_HIST_DIR" 2>/dev/null
 
 _sbh_act_url_enc() {
     printf '%s' "$1" | od -An -v -tx1 | LC_ALL=C awk '
-        BEGIN { hex = "0123456789ABCDEF" }
+        BEGIN { hex = "0123456789abcdef" }
+        function hv(c, p) { p = index(hex, tolower(c)); return p > 0 ? p - 1 : -1 }
         {
             for (i = 1; i <= NF; i++) {
-                c = strtonum("0x" $i)
+                h = $i
+                c = hv(substr(h, 1, 1)) * 16 + hv(substr(h, 2, 1))
+                if (c < 0) continue
                 if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95 || c == 126) {
                     printf "%c", c
                 } else {
-                    printf "%%%s", toupper($i)
+                    printf "%%%s", toupper(h)
                 }
             }
         }' 2>/dev/null || printf '%s' "$1"
 }
 
 _sbh_act_probe_once() { # port secret tag url timeout_ms -> stdout HTTP response
-    local _p _s _t _u _to _eu
+    local _p _s _t _u _to _eu _wsec
     _p=$1; _s=$2; _t=$3; _u=$4; _to=$5
     _eu=$(_sbh_act_url_enc "$_u")
     if [ -n "${APM_SBH_ACTIVE_HTTP_CMD:-}" ]; then
         "$APM_SBH_ACTIVE_HTTP_CMD" "$_p" "$_t" "$_u" "$_to"
         return $?
     fi
+    _wsec=$(( (_to + 999) / 1000 + 2 ))
+    [ "$_wsec" -ge 5 ] || _wsec=5
     printf 'GET /proxies/%s/delay?url=%s&timeout=%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n' \
-        "$_t" "$_eu" "$_to" "$SBH_API_HOST" "$_s" | nc -w 10 "$SBH_API_HOST" "$_p" 2>/dev/null
+        "$_t" "$_eu" "$_to" "$SBH_API_HOST" "$_s" | nc -w "$_wsec" "$SBH_API_HOST" "$_p" 2>/dev/null
 }
 
 _sbh_act_write_state() { # tag state reason fails ts
@@ -101,7 +106,7 @@ sbh_active_sweep() { # 单轮主动探测 (供常驻循环与测试直接复用)
         _fails=$(sed -n 's/^fails=//p' "$_sf" 2>/dev/null | head -n 1)
         case ${_fails:-} in ''|*[!0-9]*) _fails=0 ;; esac
         _resp=$(_sbh_act_probe_once "$_port" "$_sec" "$_tag" "$_url" "$SBH_ACTIVE_TIMEOUT")
-        if printf '%s' "$_resp" | grep -q '"delay"'; then
+        if printf '%s' "$_resp" | head -n 1 | grep -q ' 200 ' && printf '%s' "$_resp" | grep -Eq '"delay":[[:space:]]*[0-9]+'; then
             if [ "$_prev" = unhealthy ] || [ "$_prev" = degraded ]; then
                 _sbh_act_update_hist "$_n" recovery "$_now"
             fi
@@ -125,13 +130,16 @@ sbh_active_sweep() { # 单轮主动探测 (供常驻循环与测试直接复用)
 }
 
 sbh_active_run() {
-    trap 'rm -f -- "$SBH_RUN/daemon.pid" "$SBH_RUN/connected" "$SBH_RUN/engine"; exit 0' TERM INT EXIT
+    _sbh_spid=
+    trap '[ -z "${_sbh_spid:-}" ] || kill "$_sbh_spid" 2>/dev/null || :; rm -f -- "$SBH_RUN/daemon.pid" "$SBH_RUN/connected" "$SBH_RUN/engine"; exit 0' TERM INT EXIT
     printf '%s\n' "$$" > "$SBH_RUN/daemon.pid" || { printf "无法写入 %s\n" "$SBH_RUN" >&2; exit 1; }
     printf 'active\n' > "$SBH_RUN/engine"
     while :; do
         sbh_active_sweep || :
         sleep "$SBH_ACTIVE_INTERVAL" &
-        wait $!
+        _sbh_spid=$!
+        wait "$_sbh_spid" 2>/dev/null || :
+        _sbh_spid=
     done
 }
 

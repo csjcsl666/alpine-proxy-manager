@@ -89,7 +89,7 @@ _agw_name_ok() { # 可选线路名称: 不含控制字符/方向符, <= 64 字�
 _agw_set_opt_key() { # FILE KEY VALUE (空值移除键)
     local _f _k _v
     _f=$1; _k=$2; _v=$3
-    awk -v k="$_k" 'substr($0, 1, length(k) + 1) != k "="' "$_f" > "$_f.n" && mv -f -- "$_f.n" "$_f"
+    awk -v k="$_k" 'substr($0, 1, length(k) + 1) != k "="' "$_f" > "$_f.n" && chmod 600 "$_f.n" && mv -f -- "$_f.n" "$_f"
     if [ -n "$_v" ]; then
         printf '%s=%s\n' "$_k" "$_v" >> "$_f"
     fi

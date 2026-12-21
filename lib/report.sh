@@ -52,11 +52,19 @@ report_doctor() {
     printf '内存上限：%s (%s)\n' "$(_rpt_mib "$ENV_MEM_LIMIT")" "$_lsrc"
     if [ "$ENV_MEM_CUR_SRC" = meminfo ]; then
         printf '当前内存：%s (/proc/meminfo 已用, 不含可回收缓存)\n' "$(_rpt_mib "$ENV_MEM_CUR")"
+    elif [ "$ENV_CG_VER" = v1 ]; then
+        printf '当前内存：%s (cgroup v1 memory.usage_in_bytes, 含页缓存)\n' "$(_rpt_mib "$ENV_MEM_CUR")"
     else
         printf '当前内存：%s (cgroup memory.current, 含页缓存)\n' "$(_rpt_mib "$ENV_MEM_CUR")"
     fi
+    if [ -n "${ENV_MEM_WORKSET:-}" ]; then
+        printf '估算工作集：%s (current - inactive_file)\n' "$(_rpt_mib "$ENV_MEM_WORKSET")"
+    fi
     if [ -n "$ENV_MEM_ANON" ]; then
         printf '其中匿名内存：%s\n' "$(_rpt_mib "$ENV_MEM_ANON")"
+    fi
+    if [ -n "${ENV_SWAP_CUR:-}" ]; then
+        printf 'cgroup Swap：%s / %s\n' "$(_rpt_mib "$ENV_SWAP_CUR")" "$([ -n "${ENV_SWAP_CG_MAX:-}" ] && _rpt_mib "$ENV_SWAP_CG_MAX" || printf '无限额')"
     fi
     if [ "$ENV_SWAP_TOTAL" -eq 0 ]; then
         if [ "$ENV_SWAP_SRC" = cgroup-v2 ] && [ "$ENV_SWAP_CG_MAX" = 0 ]; then

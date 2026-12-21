@@ -51,6 +51,10 @@ assert_contains "详情含文件页缓存" "$rd" "文件页缓存：30 MiB"
 assert_contains "详情含内核与 Slab" "$rd" "内核与 Slab：4 MiB"
 assert_contains "详情含 cgroup Swap" "$rd" "cgroup Swap：3 MiB / 64 MiB"
 
+doc=$(report_doctor 2>&1 || true)
+assert_contains "doctor 含估算工作集" "$doc" "估算工作集：4 MiB"
+assert_contains "doctor 含 cgroup Swap" "$doc" "cgroup Swap：3 MiB / 64 MiB"
+
 # 2. 缺 inactive_file 时工作集留空，不冒充总量或 0
 sed -i '/^inactive_file /d' "$A/sys/fs/cgroup/memory.stat"
 env_probe_memory

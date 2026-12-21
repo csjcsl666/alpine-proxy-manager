@@ -111,4 +111,14 @@ assert_eq "超过 64 字节名称被拒绝" 1 $?
 _agw_name_ok "$(printf 'bad\033[31m')"
 assert_eq "含 ESC 控制符名称被拒绝" 1 $?
 
+# _agw_set_opt_key 保留 0600 权限
+chmod 600 "$A/etc/alpine-proxy-manager/anytlsgw.conf"
+_agw_set_opt_key "$A/etc/alpine-proxy-manager/anytlsgw.conf" "listener.3.name" "香港中转"
+assert_eq "改名后文件权限仍为 600" "600" "$(stat -c %a "$A/etc/alpine-proxy-manager/anytlsgw.conf" 2>/dev/null || stat -f %Lp "$A/etc/alpine-proxy-manager/anytlsgw.conf")"
+assert_eq "改名后读取新名称" "香港中转" "$(_agw_get "$A/etc/alpine-proxy-manager/anytlsgw.conf" 3 name)"
+
+# 安装入口支持 Fragment -> 线路名称
+assert_contains "install 分支读取 TUI_SK_FRAG" "$(sed -n '3282,3315p' "$T_ROOT/lib/tui.sh")" "TUI_SK_FRAG"
+assert_contains "install 分支传递 --name" "$(sed -n '3282,3315p' "$T_ROOT/lib/tui.sh")" "--name"
+
 t_done
