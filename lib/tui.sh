@@ -2773,6 +2773,49 @@ protect|网络与进程保护（低内存环境）" "返回"
     done
 }
 
+tui_snell_share_menu() {
+    local _name _host _port
+    while :; do
+        _tui_clear
+        _tui_header "Snell 客户端分享配置"
+        _tui_do snell_cli endpoint show
+        printf '\n'
+        tui_choose "info|查看连接信息（含 PSK）
+name|修改节点名称
+endpoint|设置客户端连接地址与端口
+clear|清除客户端地址与端口（恢复自动）" "返回"
+        case $TUI_KEY in
+            back) return 0 ;;
+            info) _tui_do _tui_snell_info; _tui_page ;;
+            name)
+                _tui_need_root || continue
+                tui_ask "节点名称（客户端导出的标签）："
+                _name=$TUI_IN
+                [ -n "$_name" ] || continue
+                _tui_do snell_cli config set name "$_name"
+                _tui_page
+                ;;
+            endpoint)
+                _tui_need_root || continue
+                tui_ask "客户端连接地址（域名或 IP，留空取消）："
+                _host=$TUI_IN
+                [ -n "$_host" ] || continue
+                tui_ask "客户端连接端口（1-65535，留空取消）："
+                _port=$TUI_IN
+                [ -n "$_port" ] || continue
+                _tui_do snell_cli endpoint set "$_host" "$_port"
+                _tui_page
+                ;;
+            clear)
+                _tui_need_root || continue
+                tui_confirm "确认清除显式客户端地址与端口并恢复自动解析" || { _tui_wait; continue; }
+                _tui_do snell_cli endpoint clear
+                _tui_page
+                ;;
+        esac
+    done
+}
+
 tui_snell_menu() {
     local _items
     while :; do
@@ -2807,21 +2850,19 @@ tui_snell_menu() {
             external|denied) _items="info|查看详细信息
 log|查看日志" ;;
             managed)
-                _items="info|查看详细信息"
                 if [ "$CF_STATE" = running ]; then
-                    _items="$_items
-stop|停止
+                    _items="stop|停止
 restart|重启"
                 else
-                    _items="$_items
-start|启动"
+                    _items="start|启动"
                 fi
                 _items="$_items
-config|修改配置
+config|服务端配置
+share|客户端分享配置
 net|网络功能
 shadowtls|ShadowTLS 前置层
 log|查看日志
-client|查看连接信息（含 PSK）
+info|查看详细信息
 update|更新
 uninstall|卸载"
                 ;;
@@ -2832,10 +2873,10 @@ uninstall|卸载"
             info) _tui_report "Snell 详细信息" snell_cli info ;;
             start|stop|restart) _tui_core_lifecycle snell "$TUI_KEY" ;;
             config) tui_snell_config_menu ;;
+            share) tui_snell_share_menu ;;
             net) tui_snell_netgroup_menu ;;
             shadowtls) tui_snell_stls_menu ;;
             log) _tui_log snell ;;
-            client) _tui_do _tui_snell_info; _tui_page ;;
             update)
                 _tui_need_root || continue
                 _tui_do snell_cli update
