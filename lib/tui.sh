@@ -244,11 +244,90 @@ _tui_pct_decode() { # 文本
     done
 }
 
+# 解析并安全校验 Fragment (UTF-8, 允许 %20 空格, + 保持字面, 拒绝控制字符/方向符/无效 UTF-8/第二个 #/超限)
+# 结果写入 TUI_SK_FRAG (空片段返回 0 且 TUI_SK_FRAG 为空); 失败返回 1 且 TUI_SK_ERR 为固定原因 (不含输入)
+_tui_frag_decode() { # 原始片段 (不含前导 #)
+    local _raw _res _rc
+    _raw=$1
+    TUI_SK_FRAG=
+    [ -n "$_raw" ] || return 0
+    case $_raw in *#*) TUI_SK_ERR='链接备注格式无效（不接受多个 #）'; return 1 ;; esac
+    if [ "${#_raw}" -gt 128 ]; then
+        TUI_SK_ERR='链接备注过长'
+        return 1
+    fi
+    _res=$(printf '%s' "$_raw" | od -An -v -tx1 | LC_ALL=C awk '
+        BEGIN { hex = "0123456789abcdef"; nr = 0; nb = 0 }
+        function hv(c,  p) { p = index(hex, tolower(c)); return p > 0 ? p - 1 : -1 }
+        {
+            for (i = 1; i <= NF; i++) {
+                h = $i
+                r[++nr] = hv(substr(h, 1, 1)) * 16 + hv(substr(h, 2, 1))
+            }
+        }
+        END {
+            for (i = 1; i <= nr; i++) {
+                v = r[i]
+                if (v == 37) {
+                    if (i + 2 > nr) { exit 1 }
+                    v1 = hv(sprintf("%c", r[i + 1]))
+                    v2 = hv(sprintf("%c", r[i + 2]))
+                    if (v1 < 0 || v2 < 0) { exit 1 }
+                    b[++nb] = v1 * 16 + v2
+                    i += 2
+                } else {
+                    b[++nb] = v
+                }
+            }
+            if (nb > 64) { exit 1 }
+            for (i = 1; i <= nb; ) {
+                x = b[i]
+                if (x < 32 || x == 127) { exit 1 }
+                if (x < 128) { i++; continue }
+                if (x >= 194 && x <= 223) {
+                    if (i + 1 > nb) { exit 1 }
+                    y = b[i + 1]
+                    if (y < 128 || y > 191) { exit 1 }
+                    if (x == 194 && y >= 128 && y <= 159) { exit 1 }
+                    i += 2; continue
+                }
+                if (x >= 224 && x <= 239) {
+                    if (i + 2 > nb) { exit 1 }
+                    y = b[i + 1]; z = b[i + 2]
+                    if (y < 128 || y > 191 || z < 128 || z > 191) { exit 1 }
+                    if (x == 224 && y < 160) { exit 1 }
+                    if (x == 237 && y >= 160) { exit 1 }
+                    cp = (x - 224) * 4096 + (y - 128) * 64 + (z - 128)
+                    if ((cp >= 8232 && cp <= 8238) || (cp >= 8294 && cp <= 8297)) { exit 1 }
+                    i += 3; continue
+                }
+                if (x >= 240 && x <= 244) {
+                    if (i + 3 > nb) { exit 1 }
+                    y = b[i + 1]; z = b[i + 2]; w = b[i + 3]
+                    if (y < 128 || y > 191 || z < 128 || z > 191 || w < 128 || w > 191) { exit 1 }
+                    if (x == 240 && y < 144) { exit 1 }
+                    if (x == 244 && y > 143) { exit 1 }
+                    i += 4; continue
+                }
+                exit 1
+            }
+            for (i = 1; i <= nb; i++) printf "%c", b[i]
+        }
+    ' 2>/dev/null)
+    _rc=$?
+    if [ "$_rc" -ne 0 ] || [ -z "$_res" ]; then
+        TUI_SK_ERR='链接备注编码无效或包含不安全字符'
+        return 1
+    fi
+    TUI_SK_FRAG=$_res
+    return 0
+}
+
 # 解析一行输入. 返回 0=完整或部分链接 (字段在 TUI_SK_*), 1=明确无效 (原因在 TUI_SK_ERR, 不含输入内容), 2=不是链接 (按普通主机处理)
-# TUI_SK_PORT 为空表示链接没有给端口; TUI_SK_HASUSER/HASPASS 表示用户名/密码是否由链接给出
+# TUI_SK_PORT 为空表示链接没有给端口; TUI_SK_HASUSER/HASPASS 表示用户名/密码是否由链接给出; TUI_SK_FRAG 为可选安全备注
 tui_socks_uri_parse() { # 输入
-    local _r _auth _hp _ui _h _p _l
-    TUI_SK_HOST=; TUI_SK_PORT=; TUI_SK_USER=; TUI_SK_PASS=; TUI_SK_HASUSER=0; TUI_SK_HASPASS=0; TUI_SK_ERR=
+    local _r _auth _hp _ui _h _p _l _frag
+    TUI_SK_HOST=; TUI_SK_PORT=; TUI_SK_USER=; TUI_SK_PASS=; TUI_SK_HASUSER=0; TUI_SK_HASPASS=0; TUI_SK_FRAG=; TUI_SK_ERR=
     _l=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
     case $_l in
         socks5://*) ;;
@@ -257,11 +336,21 @@ tui_socks_uri_parse() { # 输入
         *) return 2 ;;
     esac
     _r=${1#?????????}
+    _frag=
+    case $_r in
+        *#*)
+            _frag=${_r#*#}
+            _r=${_r%%#*}
+            ;;
+    esac
     _r=${_r%/}
     case $_r in
         *[/?#' ']*) TUI_SK_ERR='链接格式有歧义，不接受路径、参数或空白'; return 1 ;;
         '') TUI_SK_ERR='链接缺少主机'; return 1 ;;
     esac
+    if [ -n "$_frag" ]; then
+        _tui_frag_decode "$_frag" || { TUI_SK_FRAG=; return 1; }
+    fi
     case $_r in
         *@*) _ui=${_r%@*}; _hp=${_r##*@}; _auth=1 ;;
         *) _ui=; _hp=$_r; _auth=0 ;;
@@ -374,7 +463,7 @@ _tui_socks_auth() { # 用户名提示, 密码提示, ALLOW_NOAUTH
     return 0
 }
 
-_tui_socks_clear() { TUI_SK_PASS=; TUI_SK_USER=; TUI_SECRET=; }
+_tui_socks_clear() { TUI_SK_PASS=; TUI_SK_USER=; TUI_SK_FRAG=; TUI_SECRET=; }
 
 tui_confirm() { # 说明文字, 回车默认 Yes
     local _a _rc
@@ -501,7 +590,11 @@ _tui_pause() { _tui_keep; }
 _tui_mem_text() {
     env_probe_memory 2>/dev/null
     if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ] 2>/dev/null && [ "${ENV_MEM_CUR:-0}" -ge 0 ] 2>/dev/null; then
-        printf '内存：%s / %s MiB' "$(apm_mib "$ENV_MEM_CUR")" "$(apm_mib "$ENV_MEM_LIMIT")"
+        if [ -n "${ENV_MEM_WORKSET:-}" ]; then
+            printf '内存：%s / %s MiB（含缓存，估算工作集 %s MiB）' "$(apm_mib "$ENV_MEM_CUR")" "$(apm_mib "$ENV_MEM_LIMIT")" "$(apm_mib "$ENV_MEM_WORKSET")"
+        else
+            printf '内存：%s / %s MiB' "$(apm_mib "$ENV_MEM_CUR")" "$(apm_mib "$ENV_MEM_LIMIT")"
+        fi
     else
         printf '内存：未知'
     fi
@@ -2941,18 +3034,41 @@ tui_agw_client_menu() {
     done
 }
 
+_tui_agw_list_pretty() {
+    local _f _ids _n _id _l _s _nm _lp
+    _f=$(_agw_state)
+    _ids=$(_agw_ids "$_f" 2>/dev/null)
+    _n=$(printf '%s\n' "$_ids" | grep -c . || true)
+    printf '当前线路：%s 条\n' "$_n"
+    if [ "$_n" -gt 0 ]; then
+        printf '\n'
+        for _id in $_ids; do
+            _l=$(_agw_get "$_f" "$_id" listen)
+            _lp=${_l##*:}
+            _s=$(_agw_get "$_f" "$_id" socks_server)
+            _nm=$(_agw_get "$_f" "$_id" name)
+            if [ -n "$_nm" ]; then
+                printf '  %s. [%s] %s → %s\n' "$_id" "$_nm" "$_lp" "$_s"
+            else
+                printf '  %s. %s → %s\n' "$_id" "$_lp" "$_s"
+            fi
+        done
+    fi
+}
+
 tui_agw_listener_menu() {
-    local _pw _srv _port _user _bind _lp
+    local _pw _srv _port _user _bind _lp _frag _name _cur_nm _f _id
     while :; do
         _tui_clear
         _tui_header "AnyTLS Gateway · 转发线路管理"
-        _tui_do agw_cli listener list
-        printf '\n'
+        _tui_agw_list_pretty
+        printf '\n----------------------------\n'
         tui_choose "add|添加转发线路
 delete|删除转发线路
 upstream|修改 SOCKS5 出口
 newpw|重新生成 AnyTLS 密码
-secret|查看 AnyTLS 密码" "返回"
+secret|查看 AnyTLS 密码
+rename|修改线路名称" "返回"
         case $TUI_KEY in
             back) return 0 ;;
             add)
@@ -2961,14 +3077,23 @@ secret|查看 AnyTLS 密码" "返回"
                 _lp=$TUI_IN
                 _tui_socks_target "SOCKS5 出口地址或完整 socks5:// 链接（留空取消）：" || continue
                 _srv=$TUI_SK_HOST
+                _frag=${TUI_SK_FRAG:-}
                 _tui_socks_port "SOCKS5 出口端口："
                 _port=$TUI_SK_PORT
                 _tui_socks_auth "SOCKS5 用户名：" "SOCKS5 密码（输入不回显）：" 0 || { _tui_socks_clear; _tui_wait; continue; }
                 _user=$TUI_SK_USER
                 _pw=$TUI_SK_PASS
                 _tui_socks_clear
+                if [ -n "$_frag" ]; then
+                    tui_ask "线路名称 [$_frag]（回车保留，可改写）："
+                    _name=${TUI_IN:-$_frag}
+                else
+                    tui_ask "线路名称（选填，回车跳过）："
+                    _name=$TUI_IN
+                fi
                 set -- --socks-server "$_srv" --socks-port "$_port" --socks-username "$_user" --socks-password-stdin
                 [ -z "$_lp" ] || set -- "$@" --port "$_lp"
+                [ -z "$_name" ] || set -- "$@" --name "$_name"
                 _tui_do_secret "$_pw" agw_cli listener add "$@"
                 _pw=
                 _tui_page
@@ -2986,9 +3111,10 @@ secret|查看 AnyTLS 密码" "返回"
                 tui_ask "转发线路 ID 或端口（留空取消）："
                 _lp=$TUI_IN
                 [ -n "$_lp" ] || continue
-                TUI_SK_HASUSER=0; TUI_SK_HASPASS=0; TUI_SK_PORT=; TUI_SK_USER=; TUI_SK_PASS=
+                TUI_SK_HASUSER=0; TUI_SK_HASPASS=0; TUI_SK_PORT=; TUI_SK_USER=; TUI_SK_PASS=; TUI_SK_FRAG=
                 _srv=
                 if _tui_socks_target "新的 SOCKS5 出口地址或完整 socks5:// 链接（留空保持）："; then _srv=$TUI_SK_HOST; fi
+                _frag=${TUI_SK_FRAG:-}
                 _tui_socks_port "新的 SOCKS5 出口端口（留空保持）："
                 _port=$TUI_SK_PORT
                 if [ "$TUI_SK_HASUSER" = 0 ]; then
@@ -3003,10 +3129,27 @@ secret|查看 AnyTLS 密码" "返回"
                 fi
                 _pw=$TUI_SK_PASS
                 _tui_socks_clear
+                _name=
                 set --
                 [ -z "$_srv" ] || set -- "$@" --socks-server "$_srv"
                 [ -z "$_port" ] || set -- "$@" --socks-port "$_port"
                 [ -z "$_user" ] || set -- "$@" --socks-username "$_user"
+                if [ -n "$_frag" ]; then
+                    _f=$(_agw_state)
+                    _id=$(_agw_find_id "$_lp" 2>/dev/null) || _id=
+                    _cur_nm=
+                    [ -z "$_id" ] || _cur_nm=$(_agw_get "$_f" "$_id" name 2>/dev/null) || _cur_nm=
+                    if [ -n "$_cur_nm" ]; then
+                        tui_ask "当前线路名称为 [$_cur_nm]，检测到链接备注 [$_frag]（输入新名称或回车保留原名，输入 = 使用建议名）："
+                        if [ "$TUI_IN" = "=" ]; then set -- "$@" --name "$_frag"
+                        elif [ -n "$TUI_IN" ]; then set -- "$@" --name "$TUI_IN"
+                        fi
+                    else
+                        tui_ask "线路名称 [$_frag]（回车采用建议名，可改写）："
+                        _name=${TUI_IN:-$_frag}
+                        set -- "$@" --name "$_name"
+                    fi
+                fi
                 if [ -n "$_pw" ]; then
                     _tui_do_secret "$_pw" agw_cli listener set "$_lp" "$@" --socks-password-stdin
                 else
@@ -3028,6 +3171,29 @@ secret|查看 AnyTLS 密码" "返回"
                 _tui_header "AnyTLS Gateway · 查看 AnyTLS 密码"
                 _tui_do agw_export_secrets
                 _tui_page
+                ;;
+            rename)
+                _tui_need_root || continue
+                tui_ask "要修改名称的转发线路 ID（留空取消）："
+                _id=$TUI_IN
+                [ -n "$_id" ] || continue
+                _f=$(_agw_state)
+                if [ -z "$(_agw_get "$_f" "$_id" listen 2>/dev/null)" ]; then
+                    printf '没有找到转发线路 ID：%s\n' "$_id"
+                    _tui_wait
+                    continue
+                fi
+                _cur_nm=$(_agw_get "$_f" "$_id" name 2>/dev/null) || _cur_nm=
+                [ -z "$_cur_nm" ] || printf '当前名称：%s\n' "$_cur_nm"
+                tui_ask "新的线路名称（输入 - 清空名称，留空取消）："
+                [ -n "$TUI_IN" ] || continue
+                if [ "$TUI_IN" = - ]; then
+                    tui_confirm "确认清空转发线路 $_id 的名称？" || { _tui_wait; continue; }
+                    _tui_do agw_cli listener rename "$_id" ""
+                else
+                    _tui_do agw_cli listener rename "$_id" "$TUI_IN"
+                fi
+                _tui_done
                 ;;
         esac
     done
