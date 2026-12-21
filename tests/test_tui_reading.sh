@@ -53,10 +53,10 @@ assert_contains "状态总览: EOF 后正常退出" "$out" "已退出"
 out=$(P '4\n2\n\n0\n0\n')
 assert_contains "doctor: 提示按回车返回" "$out" "按回车返回..."
 
-# Snell 详细信息 (1): 重复进入多次, 每次都要一个回车, 菜单不会在没有回车时自动重复
-out=$(P '1\n1\n\n1\n\n0\n0\n')
+# Snell 详细信息 (8): 重复进入多次, 每次都要一个回车, 菜单不会在没有回车时自动重复
+out=$(P '1\n8\n\n8\n\n0\n0\n')
 assert_eq "Snell 详细信息: 两次进入各有一次提示" 2 "$(count "$out" '按回车返回\.\.\.')"
-out=$(P '1\n1\n1\n1\n')
+out=$(P '1\n8\n8\n8\n')
 assert_eq "Snell 详细信息: 管道里每个提示各消耗一行, 不会因为后面还有输入就自动连续追加" 2 "$(count "$out" '按回车返回\.\.\.')"
 
 # 其他只读页: Snell 日志 客户端信息, sing-box 日志与诊断详情, 日志菜单, Manager 帮助
@@ -136,12 +136,12 @@ EOD
 
     # Snell 详细信息: 连续进入, 未按回车时字符不会把菜单追加出来
     start
-    pick 1 1
+    pick 1 8
     sleep 3
     assert_contains "tmux Snell 详细信息: 停在提示" "$(pane)" "按回车返回..."
     assert_eq "tmux Snell 详细信息: 3 秒后菜单没有重复 (只有进入时的一次)" 1 "$(pcount '查看详细信息')"
     # 阅读暂停里按数字 方向键 都不返回
-    keys 1 1 Up Down
+    keys 8 8 Up Down
     sleep 1
     assert_eq "tmux Snell 详细信息: 数字与方向键不会返回也不会追加菜单" 1 "$(pcount '查看详细信息')"
     keys Enter
@@ -149,8 +149,8 @@ EOD
     # 备用屏幕没有回滚: 回车后详细信息页被 Snell 菜单取代, 屏幕上只有菜单这一份, 且不再有提示
     assert_eq "tmux Snell 详细信息: 回车后回到 Snell 菜单" 1 "$(pcount '查看详细信息')"
     assert_eq "tmux Snell 详细信息: 回车后提示已消失" 0 "$(pcount '按回车返回')"
-    # 重复进入: 1 回车 1 回车
-    pick 1; keys Enter; pick 1; keys Enter
+    # 重复进入: 8 回车 8 回车
+    pick 8; keys Enter; pick 8; keys Enter
     sleep 0.5
     assert_eq "tmux Snell 详细信息: 反复进入每次都要回车 (回车后回到菜单, 菜单不叠加)" 1 "$(pcount '查看详细信息')"
     assert_eq "tmux Snell 详细信息: 反复进入后没有停在提示" 0 "$(pcount '按回车返回')"

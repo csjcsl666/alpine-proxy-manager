@@ -247,9 +247,9 @@ assert_eq "20 行: 静态显示不刷新" "内存：11 / 128 MiB" "$(cap | grep 
 tmux send-keys -t "$TS" x Enter
 sleep 0.8
 assert_contains "20 行: 无效输入仍有提示" "$(cap)" "输入无效"
-tmux send-keys -t "$TS" 1 Enter
+tmux send-keys -t "$TS" 3 Enter
 sleep 0.8
-assert_contains "20 行: 菜单仍可正常进入子菜单" "$(cap)" " Snell"
+assert_contains "20 行: 菜单仍可正常进入子菜单" "$(cap)" "AnyTLS Gateway"
 tmux send-keys -t "$TS" 0 Enter
 sleep 0.5
 tmux send-keys -t "$TS" 0 Enter
