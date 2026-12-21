@@ -3334,6 +3334,15 @@ _tui_singbox_install() {
     tui_confirm "确认安装 sing-box Core" || { _tui_wait; return 0; }
     _tui_do singbox_cli install
     _tui_page
+    _tui_core_kind singbox
+    if [ "$TUI_CK" = managed ]; then
+        _tui_sb_count
+        if [ "${TUI_N_TOTAL:-0}" = 0 ]; then
+            if tui_confirm "sing-box Core 已安装，是否立即创建首个协议实例"; then
+                _tui_add_menu
+            fi
+        fi
+    fi
 }
 
 _tui_sb_managed() {
