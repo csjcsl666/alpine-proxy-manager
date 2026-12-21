@@ -175,12 +175,12 @@ assert_eq "External 下没有创建实例" 0 "$(ls "$A/etc/alpine-proxy-manager/
 # ---- 未安装 ----
 new_s t3
 out=$(T '1\n0\n0\n0\n')
-assert_contains "未安装显示" "$out" "管理：未安装"
-assert_contains "未安装显示安装入口" "$out" "安装 Snell"
+assert_not_contains "未安装不再显示冗余中间菜单" "$out" "管理：未安装"
+assert_contains "未安装直接进入 Snell 安装流程" "$out" "端口（留空随机选择）"
 assert_not_contains "未安装不显示停止" "$out" ". 停止"
 out=$(T '2\n0\n0\n0\n')
-assert_contains "sing-box 未安装显示未安装" "$out" "管理：未安装"
-assert_contains "sing-box 未安装显示安装入口" "$out" "1. 安装 sing-box"
+assert_not_contains "sing-box 未安装不再显示冗余中间菜单" "$out" "管理：未安装"
+assert_contains "sing-box 未安装直接进入安装确认" "$out" "确认安装 sing-box Core"
 assert_not_contains "sing-box 未安装没有管理实例入口" "$out" "管理实例"
 assert_not_contains "sing-box 未安装没有 SOCKS5 出口入口" "$out" "SOCKS5 出口"
 assert_not_contains "sing-box 未安装没有目标访问限制入口" "$out" "目标访问限制"
