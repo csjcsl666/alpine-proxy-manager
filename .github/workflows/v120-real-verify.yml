@@ -1,0 +1,57 @@
+name: V120 Real Alpine Verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tests/v120-real-verify.sh"
+      - ".github/workflows/v120-real-verify.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  v120-001-64m:
+    name: V120-001 Real sing-box 64 MiB cgroup v2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run active monitor in 64 MiB cgroup v2 Alpine 3.24
+        run: docker run --rm --memory=64m --memory-swap=64m -v "$PWD:/src:ro" alpine:3.24 sh /src/tests/v120-real-verify.sh v120-001 64m
+
+  v120-001-128m:
+    name: V120-001 Real sing-box 128 MiB cgroup v2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run active monitor in 128 MiB cgroup v2 Alpine 3.24
+        run: docker run --rm --memory=128m --memory-swap=128m -v "$PWD:/src:ro" alpine:3.24 sh /src/tests/v120-real-verify.sh v120-001 128m
+
+  v120-005-real:
+    name: V120-005 Real Alpine apk prlimit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run prlimit auto-install and degradation in Alpine 3.24
+        run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/tests/v120-real-verify.sh v120-005
+
+  v120-006-real:
+    name: V120-006 Real 64 MiB cgroup v2 memory accounting
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run memory accounting in 64 MiB cgroup v2 Alpine 3.24
+        run: docker run --rm --memory=64m --memory-swap=64m -v "$PWD:/src:ro" alpine:3.24 sh /src/tests/v120-real-verify.sh v120-006
+
+  v120-007-real:
+    name: V120-007 Real AnyTLS Gateway rename & forwarding
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify real AnyTLS Gateway in Alpine 3.24
+        run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/tests/v120-real-verify.sh v120-007
