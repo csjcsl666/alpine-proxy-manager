@@ -2779,11 +2779,16 @@ tui_snell_menu() {
         _tui_clear
         _tui_header "Snell"
         _tui_core_kind snell
+        if [ "$TUI_CK" = none ]; then
+            _tui_snell_install
+            _tui_core_kind snell
+            [ "$TUI_CK" != none ] || return 0
+            continue
+        fi
         printf '状态：'
         _tui_state_dot
         printf '\n'
         case $TUI_CK in
-            none) printf '管理：未安装\n' ;;
             unverified) printf '管理：未确认\n'; _tui_warn "检测到名为 snell 的入口，但它不是已确认的 ELF，拒绝写操作" ;;
             external) printf '管理：现有部署，未接管\n'; printf '本项目不会修改现有部署，只提供只读信息\n' ;;
             denied) printf '管理：需要 root 才能判断（当前用户无权读取 Manager 元数据）\n' ;;
@@ -2798,7 +2803,6 @@ tui_snell_menu() {
         _tui_core_notes
         printf '\n'
         case $TUI_CK in
-            none) _items="install|安装 Snell" ;;
             unverified) _items="info|查看详细信息" ;;
             external|denied) _items="info|查看详细信息
 log|查看日志" ;;
@@ -2825,7 +2829,6 @@ uninstall|卸载"
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
-            install) _tui_snell_install ;;
             info) _tui_report "Snell 详细信息" snell_cli info ;;
             start|stop|restart) _tui_core_lifecycle snell "$TUI_KEY" ;;
             config) tui_snell_config_menu ;;
@@ -2838,7 +2841,11 @@ uninstall|卸载"
                 _tui_do snell_cli update
                 _tui_page
                 ;;
-            uninstall) _tui_core_uninstall snell ;;
+            uninstall)
+                _tui_core_uninstall snell
+                _tui_core_kind snell
+                [ "$TUI_CK" != none ] || return 0
+                ;;
         esac
     done
 }
@@ -3199,12 +3206,17 @@ tui_singbox_menu() {
         _tui_clear
         _tui_header "sing-box"
         _tui_core_kind singbox
+        if [ "$TUI_CK" = none ]; then
+            _tui_singbox_install
+            _tui_core_kind singbox
+            [ "$TUI_CK" != none ] || return 0
+            continue
+        fi
         printf '状态：'
         _tui_state_dot
         printf '\n'
         if [ "$CF_INSTALLED" = yes ]; then _rpt_singbox_version_line ""; fi
         case $TUI_CK in
-            none) printf '管理：未安装\n' ;;
             unverified) printf '管理：未确认\n'; _tui_warn "检测到名为 sing-box 的入口，但它不是已确认的 ELF，拒绝写操作" ;;
             external) printf '管理：现有部署，未接管\n'; printf '本项目不会修改现有部署，只提供只读信息\n' ;;
             denied) printf '管理：需要 root 才能判断（当前用户无权读取 Manager 元数据）\n' ;;
@@ -3223,7 +3235,6 @@ tui_singbox_menu() {
         _tui_core_notes
         printf '\n'
         case $TUI_CK in
-            none) _items="install|安装 sing-box" ;;
             unverified) _items="info|诊断详情" ;;
             external|denied) _items="info|诊断详情
 log|查看日志" ;;
@@ -3253,7 +3264,6 @@ uninstall|卸载"
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
-            install) _tui_singbox_install ;;
             info) _tui_report "sing-box 详细信息" singbox_cli info ;;
             inst:*) tui_instance_menu "${TUI_KEY#inst:}" ;;
             add) _tui_add_menu ;;
@@ -3269,13 +3279,18 @@ uninstall|卸载"
                 fi
                 _tui_page
                 ;;
-            uninstall) _tui_singbox_uninstall ;;
+            uninstall)
+                _tui_singbox_uninstall
+                _tui_core_kind singbox
+                [ "$TUI_CK" != none ] || return 0
+                ;;
         esac
     done
 }
 
 _tui_singbox_install() {
     _tui_need_root || return 0
+    tui_confirm "确认安装 sing-box Core" || { _tui_wait; return 0; }
     _tui_do singbox_cli install
     _tui_page
 }
