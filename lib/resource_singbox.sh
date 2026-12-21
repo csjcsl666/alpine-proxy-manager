@@ -293,6 +293,11 @@ resource_adapter_singbox_dynamic_prereq() {
         return 1
     }
     command -v prlimit >/dev/null 2>&1 && return 0
+    if command -v client_dep_ensure >/dev/null 2>&1; then
+        client_dep_ensure prlimit util-linux-misc "动态资源管理依赖 prlimit" "prlimit" "--version" \
+            "主动控制未启用，保持观察模式，稍后可重试" && command -v prlimit >/dev/null 2>&1 && return 0
+        return 1
+    fi
     apm_err "缺少 prlimit (Alpine 包 util-linux-misc) 主动控制没有启用 保持观察模式 APM 不会静默安装依赖 需要时请管理员执行 apk add util-linux-misc"
     return 1
 }
