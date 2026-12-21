@@ -4201,7 +4201,7 @@ tui_assign_menu() {
 # 自定义监控里每台服务器的设置独立保存, 切换模式不改写它们
 
 tui_health_menu() {
-    local _f _items _n _on _mode
+    local _f _items _n _on _mode _blk
     while :; do
         _tui_clear
         _tui_header "SOCKS5 · 健康监控管理"
@@ -4212,6 +4212,9 @@ tui_health_menu() {
         else
             printf '全部监控：已关闭\n当前模式：自定义监控\n'
         fi
+        printf '监控方式：%s\n' "$(case $(sbh_monitor_engine) in active) printf '主动健康监控（后台持续周期探测）' ;; *) printf '被动健康监控（事件驱动）' ;; esac)"
+        _blk=$(sbh_active_blocker 2>/dev/null) || _blk=
+        [ -z "$_blk" ] || printf '主动模式提示：%s\n' "$_blk"
         sbh_enabled || printf '! 健康监控被命令行整体关闭（sing-box health disable），重新开启 sing-box health enable 后才会生效\n'
         case $(_tui_health_global_text) in *'!'*服务*) printf '! 监控服务没有运行，上游状态显示为未知，sing-box 的转发不受影响\n' ;; esac
         printf '\n'
@@ -4223,10 +4226,21 @@ tui_health_menu() {
 "
         done
         [ -n "$_items" ] || printf '还没有 SOCKS5 服务器\n\n'
-        _items="${_items}mode|全部监控开关"
+        _items="${_items}mode|全部监控开关
+engine|切换监控方式（被动/主动）"
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
+            engine)
+                _tui_need_root || continue
+                _tui_sb_managed || continue
+                if [ "$(sbh_monitor_engine)" = active ]; then
+                    _tui_do singbox_cli health engine passive
+                else
+                    _tui_do singbox_cli health engine active
+                fi
+                _tui_page
+                ;;
             mode)
                 _tui_need_root || continue
                 _tui_sb_managed || continue

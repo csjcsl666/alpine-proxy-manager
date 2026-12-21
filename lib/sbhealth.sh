@@ -18,8 +18,64 @@ SBH_API_HOST=127.0.0.1
 SBH_SEL_PREFIX=apm-sel-
 SBH_HIST_DIR=/var/lib/sing-box/apm-health
 SBH_BACKOFF_MAX=30
+SBH_ACTIVE_MIN_BYTES=$((96 * 1048576 + 1))
 
 _sbh_conf() { printf '%s/sbhealth.conf' "$(state_etc)"; }
+
+# 监控引擎模式: passive (默认, 事件驱动) 或 active (主动后台周期探测), 两者严格互斥
+sbh_monitor_engine() {
+    local _e
+    _e=
+    [ ! -f "$(_sbh_conf)" ] || _e=$(kv_get "$(_sbh_conf)" monitor_engine)
+    case $_e in active) printf 'active' ;; *) printf 'passive' ;; esac
+}
+
+# 检查本机是否满足主动健康监控的资源准入条件; 可用时无输出, 不可用时输出原因
+sbh_active_blocker() {
+    env_probe_memory 2>/dev/null
+    if [ "${ENV_MEM_LIMIT:-0}" -le 0 ] 2>/dev/null; then
+        printf '无法确认有效内存'
+    elif [ "$ENV_MEM_LIMIT" -lt "$SBH_ACTIVE_MIN_BYTES" ]; then
+        printf '有效内存 %s MiB 不超过 96 MiB，保持被动模式' "$(apm_mib "$ENV_MEM_LIMIT")"
+    fi
+}
+
+sbh_engine_cmd() { # [status | passive | active]
+    local _want _blk _f
+    _want=${1:-status}
+    case $_want in
+        status)
+            printf '当前配置模式：%s\n' "$(case $(sbh_monitor_engine) in active) printf '主动健康监控（active）' ;; *) printf '被动健康监控（passive）' ;; esac)"
+            _blk=$(sbh_active_blocker)
+            if [ -n "$_blk" ]; then printf '主动模式可用性：不可用（%s）\n' "$_blk"; else printf '主动模式可用性：可用\n'; fi
+            return 0
+            ;;
+        passive|active) ;;
+        *) apm_err "用法: sing-box health engine [status | passive | active]"; return 2 ;;
+    esac
+    _snell_need_root || return 4
+    _snell_lock || return 4
+    trap '_snell_cleanup' EXIT
+    _sb_require_managed no || return 4
+    if [ "$_want" = active ]; then
+        _blk=$(sbh_active_blocker)
+        if [ -n "$_blk" ]; then
+            apm_err "无法启用主动健康监控：$_blk（被动健康监控仍正常可用）"
+            return 1
+        fi
+    fi
+    sbh_conf_ensure || { apm_err "无法创建 sbhealth.conf"; return 1; }
+    _f=$(_sbh_conf)
+    sbh_conf_set monitor_engine "$_want" || return 1
+    if [ -f "$(env_path "$SBH_INIT")" ] && _sbh_rc status >/dev/null 2>&1; then
+        _sbh_rc restart >/dev/null 2>&1 || :
+    fi
+    if [ "$_want" = active ]; then
+        _sb_say "已切换为主动健康监控模式（与被动模式互斥，退出 TUI 后持续周期探测，不触发未经授权的 DIRECT 回退）"
+    else
+        _sb_say "已切换为被动健康监控模式（事件驱动，空闲时不产生探测流量）"
+    fi
+}
 
 # 默认启用, 只有显式 disable 才关闭
 sbh_enabled() {
@@ -367,7 +423,13 @@ sbh_cli() {
     _sub=${1:-status}
     [ $# -eq 0 ] || shift
     case $_sub in
-        run) exec sh "$APM_HOME/lib/sbhealth-daemon.sh" ;;
+        run)
+            if [ "$(sbh_monitor_engine)" = active ]; then
+                exec sh "$APM_HOME/lib/sbhealth-active.sh"
+            fi
+            exec sh "$APM_HOME/lib/sbhealth-daemon.sh"
+            ;;
+        engine) sbh_engine_cmd "$@" ;;
         profile) sbh_profile_cmd "$@" ;;
         mode) sbh_mode_cmd "$@" ;;
         failover) sbh_failover_cmd "$@" ;;
