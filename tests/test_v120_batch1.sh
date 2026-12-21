@@ -73,16 +73,16 @@ assert_contains "分享配置含恢复地址" "$out" "恢复地址为自动配�
 assert_contains "分享配置含恢复端口" "$out" "恢复端口为自动继承"
 
 # ---- V120-005: 缺少 prlimit 时 blocker 不再硬阻断，notice 说明自动安装 ----
+EMPTY_BIN="$T_TMP/empty_bin"
+mkdir -p "$EMPTY_BIN"
 out=$(
+    # shellcheck disable=SC2317,SC2329
     env_probe_memory() { ENV_MEM_LIMIT=$((128 * 1048576)); }
+    # shellcheck disable=SC2317,SC2329
     _rsb_core_backoff_ok() { return 0; }
-    command() {
-        if [ "${1:-}" = -v ] && [ "${2:-}" = prlimit ]; then return 1; fi
-        builtin command "$@"
-    }
-    b=$(resource_adapter_singbox_dynamic_blocker)
+    b=$(PATH="$EMPTY_BIN" resource_adapter_singbox_dynamic_blocker)
     printf 'BLOCKER=[%s]\n' "$b"
-    resource_control_notice
+    PATH="$EMPTY_BIN" resource_control_notice
 )
 assert_contains "V120-005 缺少 prlimit 不再硬阻断" "$out" "BLOCKER=[]"
 assert_contains "V120-005 notice 说明确认后自动安装" "$out" "确认启用后将自动尝试安装"
