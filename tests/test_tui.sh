@@ -180,7 +180,10 @@ assert_contains "未安装直接进入 Snell 安装流程" "$out" "端口（留�
 assert_not_contains "未安装不显示停止" "$out" ". 停止"
 out=$(T '2\n0\n0\n0\n')
 assert_not_contains "sing-box 未安装不再显示冗余中间菜单" "$out" "管理：未安装"
-assert_contains "sing-box 未安装直接进入安装确认" "$out" "确认安装 sing-box Core"
+assert_contains "sing-box 未安装直接进入首次部署向导" "$out" "首次部署 sing-box"
+assert_contains "sing-box 首次部署显示推荐 Core" "$out" "已验证推荐 Core："
+assert_contains "sing-box 首次部署提供仅 Core 选项" "$out" "仅安装 Core"
+assert_contains "sing-box 首次部署提供指定版本选项" "$out" "指定其他 Core 版本标签"
 assert_not_contains "sing-box 未安装没有管理实例入口" "$out" "管理实例"
 assert_not_contains "sing-box 未安装没有 SOCKS5 出口入口" "$out" "SOCKS5 出口"
 assert_not_contains "sing-box 未安装没有目标访问限制入口" "$out" "目标访问限制"

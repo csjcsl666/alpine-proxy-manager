@@ -986,7 +986,11 @@ resource_control_notice() {
     printf '  参数在 sing-box 下次启动生效，重启前保护效果较弱\n'
     printf '  不能保证不发生内存耗尽\n'
     printf '  需要内存上限大于 96 MiB、sing-box 1.14.2 或更新\n'
-    printf '  需要 prlimit（util-linux-misc），APM 不会静默安装\n'
+    if command -v prlimit >/dev/null 2>&1; then
+        printf '  依赖 prlimit（util-linux-misc）：已安装\n'
+    else
+        printf '  缺少 prlimit（util-linux-misc），确认启用后将自动尝试安装；安装失败则保持只观察\n'
+    fi
     printf '  条件不满足时保持只观察\n'
     printf '  关闭并恢复：proxy-manager resource control observe\n'
 }

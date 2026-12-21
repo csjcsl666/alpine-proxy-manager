@@ -1939,6 +1939,9 @@ crel|解除当前连接限制（控制器之后可能重新收紧）"
                 if [ -n "$_blk" ]; then
                     _items="$_items
 cact|启用主动连接控制（本机不可用）"
+                elif ! command -v prlimit >/dev/null 2>&1; then
+                    _items="$_items
+cact|启用主动连接控制（将自动安装 prlimit，先看说明）"
                 else
                     _items="$_items
 cact|启用主动连接控制（可能限制新连接，先看说明）"
@@ -2421,14 +2424,13 @@ tui_snell_config_menu() {
     local _pw
     while :; do
         _tui_clear
-        _tui_header "Snell 修改配置"
+        _tui_header "Snell 服务端配置"
         _tui_do snell_cli config show
         printf '\n'
         tui_choose "mode|修改协议模式 mode
 dnspref|修改 DNS 地址族偏好
 dns|设置自定义 DNS 服务器
 psk|修改 PSK
-name|修改实例名称 (客户端导出的标签)
 listen|修改 listen
 port|修改端口（保留所有监听地址）
 family|切换监听方式（ipv4 ipv6 dual）" "返回"
@@ -2782,8 +2784,10 @@ tui_snell_share_menu() {
         printf '\n'
         tui_choose "info|查看连接信息（含 PSK）
 name|修改节点名称
-endpoint|设置客户端连接地址与端口
-clear|清除客户端地址与端口（恢复自动）" "返回"
+host|设置客户端连接地址（手动覆盖）
+port|设置客户端连接端口（手动覆盖）
+clearhost|恢复地址为自动配置
+clearport|恢复端口为自动继承" "返回"
         case $TUI_KEY in
             back) return 0 ;;
             info) _tui_do _tui_snell_info; _tui_page ;;
@@ -2795,21 +2799,32 @@ clear|清除客户端地址与端口（恢复自动）" "返回"
                 _tui_do snell_cli config set name "$_name"
                 _tui_page
                 ;;
-            endpoint)
+            host)
                 _tui_need_root || continue
                 tui_ask "客户端连接地址（域名或 IP，留空取消）："
                 _host=$TUI_IN
                 [ -n "$_host" ] || continue
+                _tui_do snell_cli endpoint set-host "$_host"
+                _tui_page
+                ;;
+            port)
+                _tui_need_root || continue
                 tui_ask "客户端连接端口（1-65535，留空取消）："
                 _port=$TUI_IN
                 [ -n "$_port" ] || continue
-                _tui_do snell_cli endpoint set "$_host" "$_port"
+                _tui_do snell_cli endpoint set-port "$_port"
                 _tui_page
                 ;;
-            clear)
+            clearhost)
                 _tui_need_root || continue
-                tui_confirm "确认清除显式客户端地址与端口并恢复自动解析" || { _tui_wait; continue; }
-                _tui_do snell_cli endpoint clear
+                tui_confirm "确认恢复客户端连接地址为自动配置（保留端口设置）" || { _tui_wait; continue; }
+                _tui_do snell_cli endpoint clear-host
+                _tui_page
+                ;;
+            clearport)
+                _tui_need_root || continue
+                tui_confirm "确认恢复客户端连接端口为自动继承（保留地址设置）" || { _tui_wait; continue; }
+                _tui_do snell_cli endpoint clear-port
                 _tui_page
                 ;;
         esac
@@ -3329,19 +3344,100 @@ uninstall|卸载"
     done
 }
 
+_tui_sb_pick_proto() { # 标题 -> TUI_KEY (协议或 back)
+    local _items _title TUI_ONEKEY
+    _title=${1:-选择协议}
+    _items="anytls|AnyTLS
+hysteria2|Hysteria2
+tuic|TUIC
+shadowsocks|Shadowsocks
+vless|VLESS（REALITY + Vision）"
+    if ! _tui_choose_arrows "$_items" 1 "$_title"; then
+        _tui_clear
+        _tui_header "$_title"
+        TUI_ONEKEY=0
+        tui_choose "$_items" "返回"
+    fi
+    [ "$TUI_KEY" != back ]
+}
+
 _tui_singbox_install() {
+    local _tag _custom _mode _proto _new_f _new_id _mem_txt
     _tui_need_root || return 0
-    tui_confirm "确认安装 sing-box Core" || { _tui_wait; return 0; }
-    _tui_do singbox_cli install
-    _tui_page
+    _sb_pick_default_release
+    _tag=$SB_DEFAULT_TAG
+    if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ]; then
+        _mem_txt="$(apm_mib "$ENV_MEM_LIMIT") MiB（$SB_DEFAULT_WHY）"
+    else
+        _mem_txt="未知（$SB_DEFAULT_WHY）"
+    fi
+    printf '首次部署 sing-box\n'
+    printf '  有效内存：%s\n' "$_mem_txt"
+    printf '  已验证推荐 Core：%s\n' "$SB_DEFAULT_TAG"
+    printf '\n'
+    tui_choose "wizard|安装 Core 并立即配置首个协议实例（推荐）
+core|仅安装 Core（稍后添加实例）
+tag|指定其他 Core 版本标签" "取消并返回主菜单"
+    case $TUI_KEY in
+        back) _tui_wait; return 0 ;;
+        tag)
+            tui_ask "输入要安装的 sing-box release 标签（如 v1.14.6，留空取消）："
+            _custom=$TUI_IN
+            [ -n "$_custom" ] || { _tui_wait; return 0; }
+            _tag=$_custom
+            printf '\n确认部署计划：\n'
+            printf '  有效内存：%s\n' "$_mem_txt"
+            printf '  计划 Core：%s（手动指定）\n' "$_tag"
+            tui_choose "wizard|安装 Core 并立即配置首个协议实例
+core|仅安装 Core（稍后添加实例）" "取消并返回主菜单"
+            [ "$TUI_KEY" != back ] || { _tui_wait; return 0; }
+            _mode=$TUI_KEY
+            ;;
+        wizard|core)
+            _mode=$TUI_KEY
+            ;;
+    esac
+    printf '\n正在安装 sing-box Core（%s）...\n' "$_tag"
+    if [ "$_tag" = "$SB_DEFAULT_TAG" ]; then
+        _tui_do singbox_cli install
+    else
+        _tui_do singbox_cli install --release "$_tag"
+    fi
+    if [ "${TUI_RC:-0}" -ne 0 ]; then
+        printf '\nsing-box Core 安装未完成（返回码 %s），请查看上方错误信息\n' "${TUI_RC:-1}"
+        _tui_page
+        return 0
+    fi
     _tui_core_kind singbox
-    if [ "$TUI_CK" = managed ]; then
-        _tui_sb_count
-        if [ "${TUI_N_TOTAL:-0}" = 0 ]; then
-            if tui_confirm "sing-box Core 已安装，是否立即创建首个协议实例"; then
-                _tui_add_menu
-            fi
+    if [ "$TUI_CK" != managed ]; then
+        _tui_page
+        return 0
+    fi
+    _tui_count_instances
+    if [ "$_mode" = core ] || [ "${TUI_N_TOTAL:-0}" -gt 0 ]; then
+        _tui_page
+        return 0
+    fi
+    printf '\nsing-box Core（%s）已安装。接下来选择首个协议并完成实例配置：\n' "${CF_VERSION_REPORTED:-$_tag}"
+    if ! _tui_sb_pick_proto "sing-box · 选择首个协议实例"; then
+        printf '\n已取消首实例配置。sing-box Core 已安装（当前无实例），可随时在 sing-box 管理菜单中添加实例\n'
+        _tui_wait
+        return 0
+    fi
+    _proto=$TUI_KEY
+    _tui_add_instance "$_proto"
+    _tui_count_instances
+    if [ "${TUI_N_TOTAL:-0}" -gt 0 ]; then
+        _new_f=$(state_list_confs "$(state_instances_dir)" | head -n 1)
+        _new_id=$(kv_get "$_new_f" id)
+        printf '\n首次代理部署已完成（实例：%s，协议：%s）。\n' "$_new_id" "$_proto"
+        printf '提示：公网端口映射、防火墙放行与客户端连通性尚未验证。\n'
+        if [ -n "$_new_id" ] && tui_confirm "是否立即查看/导出该实例的客户端连接信息？"; then
+            tui_export_menu "$_new_id"
         fi
+    else
+        printf '\n当前仍无协议实例（sing-box Core 已安装），可随时在 sing-box 管理菜单中选择 添加实例\n'
+        _tui_wait
     fi
 }
 

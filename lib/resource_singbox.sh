@@ -270,15 +270,14 @@ EOV
     [ $((_a * 1000000 + _b * 1000 + _c)) -ge 1014002 ]
 }
 
-# 主动控制在本机明显不可用时给出简短原因 可用时没有输出 门槛与 prereq 一致 权限只能在启用时探测
+# 主动控制在本机明显不可用时给出简短原因 可用时没有输出 权限只能在启用时探测
+# 缺少 prlimit 不再作为硬阻断 启用确认后会通过 client_dep_ensure 自动尝试安装 util-linux-misc
 resource_adapter_singbox_dynamic_blocker() {
     env_probe_memory
     if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ] && [ "$ENV_MEM_LIMIT" -le $((96 * 1048576)) ]; then
         printf '内存上限不超过 96 MiB'
     elif ! _rsb_core_backoff_ok; then
         printf '需要 sing-box 1.14.2 或更新'
-    elif ! command -v prlimit >/dev/null 2>&1; then
-        printf '缺少 prlimit'
     fi
 }
 

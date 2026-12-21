@@ -1031,11 +1031,22 @@ _cx_snell_need_endpoint() {
     [ -n "$CX_HOST" ] || { apm_err "客户端连接地址文件无效"; return 1; }
 }
 
-snell_endpoint() { # [show | set HOST PORT | clear]
-    local _act _e _h _p _msg _c
+snell_endpoint() { # [show | set HOST PORT | set-host HOST | set-port PORT | clear-host | clear-port | clear]
+    local _act _e _h _p _msg _c _cur_h _cur_p _bad
     _act=${1:-show}
     [ $# -eq 0 ] || shift
     _e=$(_cx_snell_ep_file)
+    _cur_h=; _cur_p=; _bad=0
+    if [ -f "$_e" ]; then
+        _cur_h=$(kv_get "$_e" public.host 2>/dev/null) || _cur_h=
+        _cur_p=$(kv_get "$_e" public.port 2>/dev/null) || _cur_p=
+        if [ -n "$_cur_h" ]; then
+            client_host_norm "$_cur_h" >/dev/null 2>&1 || _bad=1
+        fi
+        if [ -n "$_cur_p" ]; then
+            is_port "$_cur_p" || _bad=1
+        fi
+    fi
     case $_act in
         show)
             [ $# -eq 0 ] || { apm_err "show 不需要参数"; return 2; }
@@ -1044,13 +1055,20 @@ snell_endpoint() { # [show | set HOST PORT | clear]
             if [ -r "$_c" ]; then
                 printf '  内部监听：%s (不等于客户端连接地址)\n' "$(sed -n 's/^[[:space:]]*listen[[:space:]]*=[[:space:]]*//p' "$_c" | head -n 1 | sed 's/[[:space:]]*$//')"
             fi
-            if [ ! -f "$_e" ]; then
-                printf '  客户端连接地址：未配置\n'
-            elif ! client_endpoint_check "$_e" >/dev/null 2>&1; then
+            if [ ! -f "$_e" ] || { [ -z "$_cur_h" ] && [ -z "$_cur_p" ]; }; then
+                printf '  客户端连接地址：未配置（地址按需自动查询，端口继承实际入口）\n'
+            elif [ "$_bad" = 1 ]; then
                 printf '  客户端连接地址：配置无效\n'
                 return 1
+            elif [ -n "$_cur_h" ] && [ -n "$_cur_p" ]; then
+                printf '  客户端连接地址：%s:%s\n' "$(_cx_host_uri "$_cur_h")" "$_cur_p"
+                printf '  地址来源：手动覆盖 | 端口来源：手动覆盖\n'
+            elif [ -n "$_cur_h" ]; then
+                printf '  客户端连接地址：%s（手动覆盖）\n' "$(_cx_host_uri "$_cur_h")"
+                printf '  客户端连接端口：自动继承实际入口\n'
             else
-                printf '  客户端连接地址：%s:%s\n' "$(_cx_host_uri "$(kv_get "$_e" public.host)")" "$(kv_get "$_e" public.port)"
+                printf '  客户端连接地址：自动（按需查询）\n'
+                printf '  客户端连接端口：%s（手动覆盖）\n' "$_cur_p"
             fi
             printf '  说明：只记录客户端应该连接的地址, 不配置 NAT 与防火墙\n'
             return 0
@@ -1062,6 +1080,32 @@ snell_endpoint() { # [show | set HOST PORT | clear]
             is_port "$2" || { apm_err "端口无效: $2 (需要 1 到 65535)"; return 2; }
             _p=$2
             ;;
+        set-host)
+            [ $# -eq 1 ] || { apm_err "用法: snell endpoint set-host 主机"; return 2; }
+            _msg=$(client_host_norm "$1") || { apm_err "$_msg"; return 2; }
+            _h=$_msg
+            _p=$_cur_p
+            if [ -n "$_p" ] && ! is_port "$_p"; then _p=; fi
+            ;;
+        set-port)
+            [ $# -eq 1 ] || { apm_err "用法: snell endpoint set-port 端口"; return 2; }
+            is_port "$1" || { apm_err "端口无效: $1 (需要 1 到 65535)"; return 2; }
+            _p=$1
+            _h=$_cur_h
+            if [ -n "$_h" ] && ! client_host_norm "$_h" >/dev/null 2>&1; then _h=; fi
+            ;;
+        clear-host)
+            [ $# -eq 0 ] || { apm_err "clear-host 不需要参数"; return 2; }
+            _h=
+            _p=$_cur_p
+            if [ -n "$_p" ] && ! is_port "$_p"; then _p=; fi
+            ;;
+        clear-port)
+            [ $# -eq 0 ] || { apm_err "clear-port 不需要参数"; return 2; }
+            _h=$_cur_h
+            if [ -n "$_h" ] && ! client_host_norm "$_h" >/dev/null 2>&1; then _h=; fi
+            _p=
+            ;;
         clear) [ $# -eq 0 ] || { apm_err "clear 不需要参数"; return 2; } ;;
         *) apm_err "未知的 endpoint 操作: $_act"; return 2 ;;
     esac
@@ -1070,18 +1114,30 @@ snell_endpoint() { # [show | set HOST PORT | clear]
     trap '_snell_cleanup' EXIT
     _snell_require_managed || return 4
     state_ensure_dirs || return 1
-    if [ "$_act" = clear ]; then
+    if [ "$_act" = clear ] || { [ -z "$_h" ] && [ -z "$_p" ]; }; then
         if [ ! -f "$_e" ]; then
             printf 'Snell 没有客户端连接地址, 没有改动\n'
             return 0
         fi
         rm -f -- "$_e"
-        printf '已清除 Snell 的客户端连接地址\n'
+        case $_act in
+            clear-host) printf '已恢复客户端连接地址为自动配置\n' ;;
+            clear-port) printf '已恢复客户端连接端口为自动继承\n' ;;
+            *) printf '已清除 Snell 的客户端连接地址\n' ;;
+        esac
     else
         _snell_ensure_staging || return 1
-        printf 'public.host=%s\npublic.port=%s\n' "$_h" "$_p" > "$SNELL_STAGING/ep" || return 1
+        : > "$SNELL_STAGING/ep" || return 1
+        [ -z "$_h" ] || printf 'public.host=%s\n' "$_h" >> "$SNELL_STAGING/ep" || return 1
+        [ -z "$_p" ] || printf 'public.port=%s\n' "$_p" >> "$SNELL_STAGING/ep" || return 1
         atomic_install "$SNELL_STAGING/ep" "$_e" 600 || { apm_err "保存失败"; return 1; }
-        printf '已设置 Snell 的客户端连接地址: %s:%s\n' "$(_cx_host_uri "$_h")" "$_p"
+        case $_act in
+            set-host) printf '已设置 Snell 客户端连接地址: %s（端口设置保持不变）\n' "$(_cx_host_uri "$_h")" ;;
+            set-port) printf '已设置 Snell 客户端连接端口: %s（地址设置保持不变）\n' "$_p" ;;
+            clear-host) printf '已恢复客户端连接地址为自动配置（保留手动端口 %s）\n' "$_p" ;;
+            clear-port) printf '已恢复客户端连接端口为自动继承（保留手动地址 %s）\n' "$(_cx_host_uri "$_h")" ;;
+            *) printf '已设置 Snell 的客户端连接地址: %s:%s\n' "$(_cx_host_uri "$_h")" "$_p" ;;
+        esac
     fi
     printf '没有修改 Snell 配置, Snell 没有重启 (客户端连接地址只用于导出)\n'
 }
@@ -1125,10 +1181,17 @@ _cx_snell_facts() {
         SF_STLS_PORT=$(kv_get "$_m" listen_port)
         SF_STLS_BACKEND=$(kv_get "$_m" backend_port)
     fi
-    SF_HOST=; SF_PORT=; SF_HOST_SRC=
+    SF_HOST=; SF_PORT=; SF_HOST_SRC=; SF_PORT_SRC=
     _e=$(_cx_snell_ep_file)
-    if [ -f "$_e" ] && client_endpoint_check "$_e" >/dev/null 2>&1; then
-        SF_HOST=$(kv_get "$_e" public.host); SF_PORT=$(kv_get "$_e" public.port); SF_HOST_SRC=endpoint
+    if [ -f "$_e" ]; then
+        _r=$(kv_get "$_e" public.host 2>/dev/null) || _r=
+        if [ -n "$_r" ] && client_host_norm "$_r" >/dev/null 2>&1; then
+            SF_HOST=$(client_host_norm "$_r"); SF_HOST_SRC=endpoint
+        fi
+        _r=$(kv_get "$_e" public.port 2>/dev/null) || _r=
+        if [ -n "$_r" ] && is_port "$_r"; then
+            SF_PORT=$_r; SF_PORT_SRC=endpoint
+        fi
     fi
     return 0
 }
