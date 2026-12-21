@@ -108,7 +108,7 @@ run_matrix() { # 列数 行数
     key Escape; waitfor "3. 查看帮助"; ok "$L 帮助 Esc 返回 Manager"
     key 0 Enter; waitfor "3. AnyTLS"; ok "$L Manager 返回"
     # 反复进出 Snell
-    for _n in 1 2 3 4 5; do key 1 Enter; waitfor "3. 重启"; key 0 Enter; waitfor "6. Manager"; done
+    for _n in 1 2 3 4 5; do key 1 Enter; waitfor "2. 重启"; key 0 Enter; waitfor "6. Manager"; done
     waitfor "6. Manager"; sleep 0.5
     ok "$L 反复进出后主菜单"; assert_eq "$L 反复进出后主菜单只有一份" 1 "$(count_of '1. Snell')"
     # 退出: 回到原屏幕
@@ -123,16 +123,16 @@ run_shell_restore() {
     tmux new-session -d -x 80 -y 24 -s "$TS" "env PS1='\$ ' sh -i"
     sleep 0.5; key "echo history-one" Enter; key "echo history-two" Enter
     key "$_E sh $T_ROOT/bin/proxy-manager tui" Enter; waitfor "请选择"
-    key 1 Enter; waitfor "3. 重启"; key 3 Enter; sleep 1.5; key 0 Enter; waitfor "3. AnyTLS"; key 0 Enter; waitfor "已退出" || sleep 1
+    key 1 Enter; waitfor "2. 重启"; key 2 Enter; sleep 1.5; key 0 Enter; waitfor "3. AnyTLS"; key 0 Enter; waitfor "已退出" || sleep 1
     _s=$(cap)
     assert_contains "退出后保留原有 Shell 历史 1" "$_s" "history-one"
     assert_contains "退出后保留原有 Shell 历史 2" "$_s" "history-two"
     assert_not_contains "退出后原屏幕没有菜单残留" "$_s" "请选择"
     assert_not_contains "退出后原屏幕没有 Snell 页面" "$_s" "监听状态"
-    key "$_E sh $T_ROOT/bin/proxy-manager tui" Enter; waitfor "请选择"; key 1 Enter; waitfor "3. 重启"; key C-c; sleep 1
+    key "$_E sh $T_ROOT/bin/proxy-manager tui" Enter; waitfor "请选择"; key 1 Enter; waitfor "2. 重启"; key C-c; sleep 1
     key "echo typed-after-ctrlc" Enter
     _s=$(cap)
-    assert_not_contains "Ctrl-C 后菜单不在原屏幕" "$_s" "3. 重启"
+    assert_not_contains "Ctrl-C 后菜单不在原屏幕" "$_s" "2. 重启"
     assert_eq "Ctrl-C 后输入回显恢复" 2 "$(printf '%s\n' "$_s" | grep -c 'typed-after-ctrlc')"
     tmux kill-session -t "$TS" 2>/dev/null
 }
