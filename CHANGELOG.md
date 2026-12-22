@@ -1,5 +1,41 @@
 # 更新记录
 
+## v1.2.0 (2026-12-22)
+
+sing-box SOCKS5 上游健康监控
+
+- 保留原有被动事件驱动监控 新增持续后台主动健康监控（`lib/sbhealth-active.sh`） 退出 TUI 与无业务流量时仍周期经回环 Clash API 探测
+- 支持在 TUI 与 CLI（`sing-box health engine [status|passive|active]`）中自主选择被动或主动 两者严格互斥 默认保持被动 不强制迁移旧配置
+- 严格遵守出口安全边界 仅对显式授权自动故障切换（`failover_on`）的 Profile 在 `unhealthy` 时触发切换并在恢复后复位 未授权 Profile 绝不回退 DIRECT
+- 主动监控守护进程在 Alpine BusyBox ash 下常驻 RSS 约 1.1 MiB 5 FDs 结合 64 MiB 与 128 MiB cgroup v2 实测 保留 96 MiB 准入保护 低于门槛时启动自动安全回退被动模式
+- 使用纯 POSIX URL 编码与 HTTP `200` + `"delay":[0-9]+` 校验 并在 SIGTERM/SIGINT 时回收后台 sleep 子进程与复位临时 DIRECT
+
+内存统计与 TUI 展示
+
+- `env_probe_memory` 单次读取 `memory.stat` 扩展字段与 `memory.swap.current` 仅在 cgroup v2 同组且 `inactive_file <= memory.current` 时计算估算工作集 缺字段或下溢留空 不改变任何既有资源控制阈值与行为
+- 主菜单并列展示总占用与估算工作集（候选 C） 资源详情（候选 D）与 `apm doctor` 同步展示缓存 内核 Slab 与 cgroup Swap 修正 cgroup v1 来源标签
+
+全 Core SOCKS5 分享链接兼容与 AnyTLS Gateway 线路管理
+
+- 共享解析器 `tui_socks_uri_parse` 新增纯 POSIX `_tui_frag_decode` 全 Core 五处入口兼容原始与百分号编码 UTF-8 `%20` 空格 字面 `+` 与空 Fragment 保持认证 `%23`/`%2523` 单次解码 拒绝主体路径 查询 第二个 `#` 畸形编码 控制字符 方向控制符与无效 UTF-8
+- AnyTLS Gateway 新增可选 `listener.<id>.name` 元数据 拒绝孤儿键与越界/控制字符 支持安装 添加 改出口与独立「修改线路名称」 仅改名不写 `config.json` 不重启服务 保持活动进程与 0600 权限
+- 转发线路列表采用确认布局并在窄终端按 UTF-8 显示列宽安全截断长名称（极窄终端自动缩进续行） 保留稳定线路 ID 监听端口与完整出口地址
+
+Snell 与 sing-box 安装及配置体验
+
+- Snell 与 sing-box 未安装时取消冗余中间菜单 从主菜单直达安装/首次部署向导 取消返回主菜单 修复卸载后回环
+- Snell 已安装菜单分离「服务端配置」与「客户端分享配置」 移除重复入口 `snell endpoint` 支持 `set-host`/`set-port`/`clear-host`/`clear-port` 独立覆盖与恢复自动 保留监听一致性检测
+- sing-box 首次安装向导展示有效内存与推荐 Core 支持仅 Core 自定义版本与协议选择并复用实例添加与导出引导
+
+动态资源管理依赖与测试框架
+
+- 移除缺少 `prlimit` 时的硬阻断 改为在用户确认后通过 `client_dep_ensure` 自动检测并安装 `util-linux-misc` 安装失败或权限不足时安全降级回只观察模式
+- 补充测试框架 `assert_ne` 辅助函数 修复 `test_tui_memory.sh` `test_anytlsgw.sh` `test_singbox_version_display.sh` `test_tui_flows.sh` `test_tui_reading.sh` `test_tui_render.sh` 等回归测试
+
+已知限制
+
+- 64 MiB 基础档仍为单 Core 单协议单实例基准 主动健康监控 96 MiB 准入保护基于 cgroup v2 64/128 MiB 实测保留 待后续真实长时 VPS 场景持续复核
+
 ## v1.1.0 (2026-12-08)
 
 资源管理

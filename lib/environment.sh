@@ -76,7 +76,7 @@ _env_cg_number() {
 # 这是只读 sysfs 文件的简单遍历, 不假设任何容器平台
 # 局限: cgroup namespace 之外的更高层级不可见, 只能看到命名空间内可见的部分
 env_probe_memory() {
-    local _root _pf _p _d _lv _m _sw _any _lim_lv _cur _cur_lv _anon _lim _swmax _v1
+    local _root _pf _p _d _lv _m _sw _swc _stat_kv _kv _any _lim_lv _cur _cur_lv _anon _lim _swmax _v1
     ENV_MEM_TOTAL=$(_env_meminfo MemTotal)
     ENV_MEM_TOTAL=${ENV_MEM_TOTAL:-0}
     ENV_CG_VER=none
@@ -84,6 +84,17 @@ env_probe_memory() {
     ENV_MEM_LIMIT=$ENV_MEM_TOTAL
     ENV_MEM_LIMIT_SRC=meminfo
     ENV_MEM_ANON=
+    ENV_MEM_FILE=
+    ENV_MEM_INACTIVE_FILE=
+    ENV_MEM_ACTIVE_FILE=
+    ENV_MEM_DIRTY=
+    ENV_MEM_WRITEBACK=
+    ENV_MEM_KERNEL=
+    ENV_MEM_SLAB_RECLAIM=
+    ENV_MEM_SLAB_UNRECLAIM=
+    ENV_MEM_SHMEM=
+    ENV_MEM_WORKSET=
+    ENV_SWAP_CUR=
     ENV_SWAP_SRC=meminfo
     ENV_SWAP_CG_MAX=
 
@@ -146,7 +157,35 @@ env_probe_memory() {
         fi
         if [ -n "$_cur_lv" ]; then
             _cur=$(cat "$_cur_lv/memory.current" 2>/dev/null)
-            _anon=$(_env_stat_field "$_cur_lv/memory.stat" anon)
+            if [ -r "$_cur_lv/memory.stat" ]; then
+                _stat_kv=$(awk '
+                    $1=="anon" || $1=="file" || $1=="inactive_file" || $1=="active_file" ||
+                    $1=="file_dirty" || $1=="file_writeback" || $1=="kernel" ||
+                    $1=="slab_reclaimable" || $1=="slab_unreclaimable" || $1=="shmem" {
+                        if ($2 ~ /^[0-9]+$/) print $1 "=" $2
+                    }' "$_cur_lv/memory.stat" 2>/dev/null)
+                for _kv in $_stat_kv; do
+                    case $_kv in
+                        anon=*) _anon=${_kv#*=} ;;
+                        file=*) ENV_MEM_FILE=${_kv#*=} ;;
+                        inactive_file=*) ENV_MEM_INACTIVE_FILE=${_kv#*=} ;;
+                        active_file=*) ENV_MEM_ACTIVE_FILE=${_kv#*=} ;;
+                        file_dirty=*) ENV_MEM_DIRTY=${_kv#*=} ;;
+                        file_writeback=*) ENV_MEM_WRITEBACK=${_kv#*=} ;;
+                        kernel=*) ENV_MEM_KERNEL=${_kv#*=} ;;
+                        slab_reclaimable=*) ENV_MEM_SLAB_RECLAIM=${_kv#*=} ;;
+                        slab_unreclaimable=*) ENV_MEM_SLAB_UNRECLAIM=${_kv#*=} ;;
+                        shmem=*) ENV_MEM_SHMEM=${_kv#*=} ;;
+                    esac
+                done
+            fi
+            if [ -r "$_cur_lv/memory.swap.current" ]; then
+                _swc=$(cat "$_cur_lv/memory.swap.current" 2>/dev/null)
+                case ${_swc:-} in
+                    ''|*[!0-9]*) ;;
+                    *) [ "${#_swc}" -le 18 ] && ENV_SWAP_CUR=$_swc ;;
+                esac
+            fi
         fi
     else
         _v1=$(env_path /sys/fs/cgroup/memory)
@@ -174,6 +213,17 @@ env_probe_memory() {
         ''|*[!0-9]*) ;;
         *) ENV_MEM_ANON=$_anon ;;
     esac
+    # 估算工作集 (仅 cgroup v2 同组有效且 inactive_file <= memory.current 时计算 否则留空)
+    if [ "$ENV_CG_VER" = v2 ] && [ "$ENV_MEM_CUR_SRC" = cgroup ] && [ -n "${ENV_MEM_INACTIVE_FILE:-}" ]; then
+        case $ENV_MEM_INACTIVE_FILE in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "${ENV_MEM_CUR:-0}" -ge "$ENV_MEM_INACTIVE_FILE" ] 2>/dev/null; then
+                    ENV_MEM_WORKSET=$((ENV_MEM_CUR - ENV_MEM_INACTIVE_FILE))
+                fi
+                ;;
+        esac
+    fi
 
     # swap: cgroup v2 的 memory.swap.max 优先, 它限制容器真正可用的 swap
     # 宿主机或 LXCFS 暴露的 free 与 SwapTotal 可能与此不符

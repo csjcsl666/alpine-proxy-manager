@@ -22,11 +22,15 @@ display() { # CLI TOPIC 或 TUI
 }
 
 new_s display
-for view in info status tui; do
+for view in info status; do
     OUT=$(display "$view" 2>&1)
     assert_contains "$view 未安装" "$OUT" "未安装"
     assert_not_contains "$view 未安装没有版本行" "$OUT" "版本："
 done
+# V120-004-01: sing-box 未安装时 TUI 直接进入首次部署向导
+OUT=$(display tui 2>&1)
+assert_contains "tui 未安装" "$OUT" "首次部署"
+assert_not_contains "tui 未安装没有版本行" "$OUT" "版本："
 
 use_sha "$SHA_D"
 assert_ok "安装指定的兼容版本" "$PM" sing-box install --release v1.13.14

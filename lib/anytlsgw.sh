@@ -45,6 +45,56 @@ _agw_secret_ok() { # 可打印 ASCII, 不含引号与反斜杠 (要写进 JSON)
     return 0
 }
 
+_agw_name_ok() { # 可选线路名称: 不含控制字符/方向符, <= 64 字节
+    [ -z "$1" ] && return 0
+    printf '%s' "$1" | od -An -v -tx1 | awk '
+        BEGIN { hex = "0123456789abcdef"; n = 0 }
+        function hv(c, p) { p = index(hex, tolower(c)); return p > 0 ? p - 1 : -1 }
+        { for (i = 1; i <= NF; i++) b[++n] = hv(substr($i,1,1))*16 + hv(substr($i,2,1)) }
+        END {
+            if (n > 64) exit 1
+            for (i = 1; i <= n; ) {
+                x = b[i]
+                if (x < 32 || x == 127) exit 1
+                if (x < 128) { i++; continue }
+                if (x >= 194 && x <= 223) {
+                    if (i + 1 > n) exit 1
+                    y = b[i+1]; if (y < 128 || y > 191) exit 1
+                    if (x == 194 && y >= 128 && y <= 159) exit 1
+                    i += 2; continue
+                }
+                if (x >= 224 && x <= 239) {
+                    if (i + 2 > n) exit 1
+                    y = b[i+1]; z = b[i+2]
+                    if (y < 128 || y > 191 || z < 128 || z > 191) exit 1
+                    if (x == 224 && y < 160) exit 1
+                    if (x == 237 && y >= 160) exit 1
+                    cp = (x - 224) * 4096 + (y - 128) * 64 + (z - 128)
+                    if ((cp >= 8232 && cp <= 8238) || (cp >= 8294 && cp <= 8297)) exit 1
+                    i += 3; continue
+                }
+                if (x >= 240 && x <= 244) {
+                    if (i + 3 > n) exit 1
+                    y = b[i+1]; z = b[i+2]; w = b[i+3]
+                    if (y < 128 || y > 191 || z < 128 || z > 191 || w < 128 || w > 191) exit 1
+                    if (x == 240 && y < 144) exit 1
+                    if (x == 244 && y > 143) exit 1
+                    i += 4; continue
+                }
+                exit 1
+            }
+        }'
+}
+
+_agw_set_opt_key() { # FILE KEY VALUE (空值移除键)
+    local _f _k _v
+    _f=$1; _k=$2; _v=$3
+    awk -v k="$_k" 'substr($0, 1, length(k) + 1) != k "="' "$_f" > "$_f.n" && chmod 600 "$_f.n" && mv -f -- "$_f.n" "$_f"
+    if [ -n "$_v" ]; then
+        printf '%s=%s\n' "$_k" "$_v" >> "$_f"
+    fi
+}
+
 _agw_pw_ok() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; }
 
 _agw_gen_pw() {
@@ -85,6 +135,11 @@ _agw_check_state() { # FILE
         case $_k in
             next_id) ;;
             listener.[0-9]*.listen|listener.[0-9]*.password|listener.[0-9]*.socks_server|listener.[0-9]*.socks_username|listener.[0-9]*.socks_password) ;;
+            listener.[0-9]*.name)
+                _id=${_k#listener.}; _id=${_id%.name}
+                [ -n "$(_agw_get "$_f" "$_id" listen)" ] || { apm_err "$_f: 存在孤儿线路名称键: $_k"; _rc=1; }
+                _agw_name_ok "$(_agw_get "$_f" "$_id" name)" || { apm_err "$_f: 转发线路 $_id 的名称无效"; _rc=1; }
+                ;;
             *) apm_err "$_f: 未知的键: $_k"; _rc=1 ;;
         esac
     done
@@ -409,11 +464,12 @@ _agw_install_fail() {
 
 # 解析 listener 参数到 AGW_A_PORT AGW_A_BIND AGW_A_SHOST AGW_A_SPORT AGW_A_USER AGW_A_PWSTDIN AGW_A_GEN
 _agw_parse_listener_args() {
-    AGW_A_PORT=; AGW_A_BIND=0.0.0.0; AGW_A_SHOST=; AGW_A_SPORT=; AGW_A_USER=; AGW_A_PWSTDIN=no
+    AGW_A_PORT=; AGW_A_BIND=0.0.0.0; AGW_A_SHOST=; AGW_A_SPORT=; AGW_A_USER=; AGW_A_PWSTDIN=no; AGW_A_NAME=
     while [ $# -gt 0 ]; do
         case $1 in
             --port) [ $# -ge 2 ] || { apm_err "--port 需要参数"; return 2; }; AGW_A_PORT=$2; shift ;;
             --bind) [ $# -ge 2 ] || { apm_err "--bind 需要参数"; return 2; }; AGW_A_BIND=$2; shift ;;
+            --name) [ $# -ge 2 ] || { apm_err "--name 需要参数"; return 2; }; AGW_A_NAME=$2; shift ;;
             --socks-server) [ $# -ge 2 ] || { apm_err "--socks-server 需要参数"; return 2; }; AGW_A_SHOST=$2; shift ;;
             --socks-port) [ $# -ge 2 ] || { apm_err "--socks-port 需要参数"; return 2; }; AGW_A_SPORT=$2; shift ;;
             --socks-username) [ $# -ge 2 ] || { apm_err "--socks-username 需要参数"; return 2; }; AGW_A_USER=$2; shift ;;
@@ -422,6 +478,7 @@ _agw_parse_listener_args() {
         esac
         shift
     done
+    [ -z "$AGW_A_NAME" ] || _agw_name_ok "$AGW_A_NAME" || { apm_err "线路名称无效 (不含控制字符且不超过 64 字节)"; return 2; }
 }
 
 # 校验 listener 参数并写入候选事实来源 CAND, 设置 AGW_NEW_ID AGW_NEW_PW; 读取标准输入的 SOCKS5 密码
@@ -454,6 +511,7 @@ _agw_add_to() { # CAND
         printf 'listener.%s.socks_server=%s\n' "$_id" "$_srv"
         printf 'listener.%s.socks_username=%s\n' "$_id" "$AGW_A_USER"
         printf 'listener.%s.socks_password=%s\n' "$_id" "$_sp"
+        [ -z "${AGW_A_NAME:-}" ] || printf 'listener.%s.name=%s\n' "$_id" "$AGW_A_NAME"
     } >> "$1"
     AGW_NEW_ID=$_id
 }
@@ -636,13 +694,35 @@ agw_listener_delete() {
     _agw_apply
 }
 
+agw_listener_rename() { # ID [NAME] (空名清除, 仅改元数据 不写 JSON 不重启)
+    local _id _name _cand _f
+    [ $# -ge 1 ] && [ $# -le 2 ] || { apm_err "用法: anytls-gateway listener rename ID [名称]"; return 2; }
+    _id=$1
+    _name=${2:-}
+    _agw_name_ok "$_name" || { apm_err "线路名称无效 (不含控制字符且不超过 64 字节)"; return 2; }
+    _agw_begin no || return $?
+    _f=$(_agw_state)
+    [ -n "$(_agw_get "$_f" "$_id" listen)" ] || { apm_err "没有这条转发线路: $_id"; return 2; }
+    _snell_ensure_staging || return 1
+    _cand=$(txn_new_candidate "$_f") || return 1
+    cp -- "$_f" "$_cand" || { rm -f -- "$_cand"; return 1; }
+    _agw_set_opt_key "$_cand" "listener.$_id.name" "$_name"
+    _agw_check_state "$_cand" || { rm -f -- "$_cand"; return 1; }
+    txn_commit "$_f" "$_cand" _agw_check_state || return 1
+    if [ -n "$_name" ]; then
+        _snell_say "已将转发线路 $_id 命名为：$_name（仅更新名称，未改动运行配置或重启服务）"
+    else
+        _snell_say "已清除转发线路 $_id 的名称（仅更新名称，未改动运行配置或重启服务）"
+    fi
+}
+
 # set: --socks-server --socks-port --socks-username --socks-password-stdin 任意子集 (改上游), 或 --new-password (重新生成 AnyTLS 密码)
 agw_listener_set() {
-    local _id _cand _srv _host _port _user _pwin _newpw _sp _cur
-    [ $# -ge 2 ] || { apm_err "用法: anytls-gateway listener set ID或端口 (--socks-server H --socks-port P --socks-username U --socks-password-stdin | --new-password)"; return 2; }
+    local _id _cand _srv _host _port _user _pwin _newpw _sp _cur _name _hasname
+    [ $# -ge 2 ] || { apm_err "用法: anytls-gateway listener set ID或端口 (--socks-server H --socks-port P --socks-username U --socks-password-stdin | --new-password | --name N)"; return 2; }
     _id=$1
     shift
-    _host=; _port=; _user=; _pwin=no; _newpw=no
+    _host=; _port=; _user=; _pwin=no; _newpw=no; _name=; _hasname=no
     while [ $# -gt 0 ]; do
         case $1 in
             --socks-server) [ $# -ge 2 ] || return 2; _host=$2; shift ;;
@@ -650,10 +730,12 @@ agw_listener_set() {
             --socks-username) [ $# -ge 2 ] || return 2; _user=$2; shift ;;
             --socks-password-stdin) _pwin=yes ;;
             --new-password) _newpw=yes ;;
+            --name) [ $# -ge 2 ] || return 2; _name=$2; _hasname=yes; shift ;;
             *) apm_err "未知参数: $1"; return 2 ;;
         esac
         shift
     done
+    [ "$_hasname" = no ] || _agw_name_ok "$_name" || { apm_err "线路名称无效 (不含控制字符且不超过 64 字节)"; return 2; }
     _sp=
     if [ "$_pwin" = yes ]; then IFS= read -r _sp || :; [ -n "$_sp" ] || { apm_err "从标准输入没有读到 SOCKS5 密码"; return 2; }; _agw_secret_ok "$_sp" || { apm_err "SOCKS5 密码无效"; return 2; }; fi
     [ -z "$_user" ] || _agw_secret_ok "$_user" || { apm_err "SOCKS5 用户名无效"; return 2; }
@@ -675,6 +757,7 @@ agw_listener_set() {
         AGW_NEW_PW=$(_agw_gen_pw) || return 1
         _agw_set_key "$_cand" "listener.$_id.password" "$AGW_NEW_PW"
     fi
+    [ "$_hasname" = no ] || _agw_set_opt_key "$_cand" "listener.$_id.name" "$_name"
     _agw_save || return 1
     _agw_commit "$_cand" || return 1
     _snell_say "已更新转发线路 $_id"
@@ -944,7 +1027,8 @@ agw_cli() {
                 add) shift; agw_listener_add "$@" ;;
                 delete) shift; agw_listener_delete "$@" ;;
                 set) shift; agw_listener_set "$@" ;;
-                *) apm_err "用法: anytls-gateway listener [list | add ... | delete ID | set ID ...]"; return 2 ;;
+                rename) shift; agw_listener_rename "$@" ;;
+                *) apm_err "用法: anytls-gateway listener [list | add ... | delete ID | set ID ... | rename ID [名称]]"; return 2 ;;
             esac
             ;;
         *) apm_err "未知的 anytls-gateway 子命令: $_sub"; return 2 ;;

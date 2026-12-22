@@ -244,11 +244,90 @@ _tui_pct_decode() { # 文本
     done
 }
 
+# 解析并安全校验 Fragment (UTF-8, 允许 %20 空格, + 保持字面, 拒绝控制字符/方向符/无效 UTF-8/第二个 #/超限)
+# 结果写入 TUI_SK_FRAG (空片段返回 0 且 TUI_SK_FRAG 为空); 失败返回 1 且 TUI_SK_ERR 为固定原因 (不含输入)
+_tui_frag_decode() { # 原始片段 (不含前导 #)
+    local _raw _res _rc
+    _raw=$1
+    TUI_SK_FRAG=
+    [ -n "$_raw" ] || return 0
+    case $_raw in *#*) TUI_SK_ERR='链接备注格式无效（不接受多个 #）'; return 1 ;; esac
+    if [ "${#_raw}" -gt 128 ]; then
+        TUI_SK_ERR='链接备注过长'
+        return 1
+    fi
+    _res=$(printf '%s' "$_raw" | od -An -v -tx1 | LC_ALL=C awk '
+        BEGIN { hex = "0123456789abcdef"; nr = 0; nb = 0 }
+        function hv(c,  p) { p = index(hex, tolower(c)); return p > 0 ? p - 1 : -1 }
+        {
+            for (i = 1; i <= NF; i++) {
+                h = $i
+                r[++nr] = hv(substr(h, 1, 1)) * 16 + hv(substr(h, 2, 1))
+            }
+        }
+        END {
+            for (i = 1; i <= nr; i++) {
+                v = r[i]
+                if (v == 37) {
+                    if (i + 2 > nr) { exit 1 }
+                    v1 = hv(sprintf("%c", r[i + 1]))
+                    v2 = hv(sprintf("%c", r[i + 2]))
+                    if (v1 < 0 || v2 < 0) { exit 1 }
+                    b[++nb] = v1 * 16 + v2
+                    i += 2
+                } else {
+                    b[++nb] = v
+                }
+            }
+            if (nb > 64) { exit 1 }
+            for (i = 1; i <= nb; ) {
+                x = b[i]
+                if (x < 32 || x == 127) { exit 1 }
+                if (x < 128) { i++; continue }
+                if (x >= 194 && x <= 223) {
+                    if (i + 1 > nb) { exit 1 }
+                    y = b[i + 1]
+                    if (y < 128 || y > 191) { exit 1 }
+                    if (x == 194 && y >= 128 && y <= 159) { exit 1 }
+                    i += 2; continue
+                }
+                if (x >= 224 && x <= 239) {
+                    if (i + 2 > nb) { exit 1 }
+                    y = b[i + 1]; z = b[i + 2]
+                    if (y < 128 || y > 191 || z < 128 || z > 191) { exit 1 }
+                    if (x == 224 && y < 160) { exit 1 }
+                    if (x == 237 && y >= 160) { exit 1 }
+                    cp = (x - 224) * 4096 + (y - 128) * 64 + (z - 128)
+                    if ((cp >= 8232 && cp <= 8238) || (cp >= 8294 && cp <= 8297)) { exit 1 }
+                    i += 3; continue
+                }
+                if (x >= 240 && x <= 244) {
+                    if (i + 3 > nb) { exit 1 }
+                    y = b[i + 1]; z = b[i + 2]; w = b[i + 3]
+                    if (y < 128 || y > 191 || z < 128 || z > 191 || w < 128 || w > 191) { exit 1 }
+                    if (x == 240 && y < 144) { exit 1 }
+                    if (x == 244 && y > 143) { exit 1 }
+                    i += 4; continue
+                }
+                exit 1
+            }
+            for (i = 1; i <= nb; i++) printf "%c", b[i]
+        }
+    ' 2>/dev/null)
+    _rc=$?
+    if [ "$_rc" -ne 0 ] || [ -z "$_res" ]; then
+        TUI_SK_ERR='链接备注编码无效或包含不安全字符'
+        return 1
+    fi
+    TUI_SK_FRAG=$_res
+    return 0
+}
+
 # 解析一行输入. 返回 0=完整或部分链接 (字段在 TUI_SK_*), 1=明确无效 (原因在 TUI_SK_ERR, 不含输入内容), 2=不是链接 (按普通主机处理)
-# TUI_SK_PORT 为空表示链接没有给端口; TUI_SK_HASUSER/HASPASS 表示用户名/密码是否由链接给出
+# TUI_SK_PORT 为空表示链接没有给端口; TUI_SK_HASUSER/HASPASS 表示用户名/密码是否由链接给出; TUI_SK_FRAG 为可选安全备注
 tui_socks_uri_parse() { # 输入
-    local _r _auth _hp _ui _h _p _l
-    TUI_SK_HOST=; TUI_SK_PORT=; TUI_SK_USER=; TUI_SK_PASS=; TUI_SK_HASUSER=0; TUI_SK_HASPASS=0; TUI_SK_ERR=
+    local _r _auth _hp _ui _h _p _l _frag
+    TUI_SK_HOST=; TUI_SK_PORT=; TUI_SK_USER=; TUI_SK_PASS=; TUI_SK_HASUSER=0; TUI_SK_HASPASS=0; TUI_SK_FRAG=; TUI_SK_ERR=
     _l=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
     case $_l in
         socks5://*) ;;
@@ -257,11 +336,21 @@ tui_socks_uri_parse() { # 输入
         *) return 2 ;;
     esac
     _r=${1#?????????}
+    _frag=
+    case $_r in
+        *#*)
+            _frag=${_r#*#}
+            _r=${_r%%#*}
+            ;;
+    esac
     _r=${_r%/}
     case $_r in
         *[/?#' ']*) TUI_SK_ERR='链接格式有歧义，不接受路径、参数或空白'; return 1 ;;
         '') TUI_SK_ERR='链接缺少主机'; return 1 ;;
     esac
+    if [ -n "$_frag" ]; then
+        _tui_frag_decode "$_frag" || { TUI_SK_FRAG=; return 1; }
+    fi
     case $_r in
         *@*) _ui=${_r%@*}; _hp=${_r##*@}; _auth=1 ;;
         *) _ui=; _hp=$_r; _auth=0 ;;
@@ -374,7 +463,7 @@ _tui_socks_auth() { # 用户名提示, 密码提示, ALLOW_NOAUTH
     return 0
 }
 
-_tui_socks_clear() { TUI_SK_PASS=; TUI_SK_USER=; TUI_SECRET=; }
+_tui_socks_clear() { TUI_SK_PASS=; TUI_SK_USER=; TUI_SK_FRAG=; TUI_SECRET=; }
 
 tui_confirm() { # 说明文字, 回车默认 Yes
     local _a _rc
@@ -501,7 +590,11 @@ _tui_pause() { _tui_keep; }
 _tui_mem_text() {
     env_probe_memory 2>/dev/null
     if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ] 2>/dev/null && [ "${ENV_MEM_CUR:-0}" -ge 0 ] 2>/dev/null; then
-        printf '内存：%s / %s MiB' "$(apm_mib "$ENV_MEM_CUR")" "$(apm_mib "$ENV_MEM_LIMIT")"
+        if [ -n "${ENV_MEM_WORKSET:-}" ]; then
+            printf '内存：%s / %s MiB（含缓存，估算工作集 %s MiB）' "$(apm_mib "$ENV_MEM_CUR")" "$(apm_mib "$ENV_MEM_LIMIT")" "$(apm_mib "$ENV_MEM_WORKSET")"
+        else
+            printf '内存：%s / %s MiB' "$(apm_mib "$ENV_MEM_CUR")" "$(apm_mib "$ENV_MEM_LIMIT")"
+        fi
     else
         printf '内存：未知'
     fi
@@ -1939,6 +2032,9 @@ crel|解除当前连接限制（控制器之后可能重新收紧）"
                 if [ -n "$_blk" ]; then
                     _items="$_items
 cact|启用主动连接控制（本机不可用）"
+                elif ! command -v prlimit >/dev/null 2>&1; then
+                    _items="$_items
+cact|启用主动连接控制（将自动安装 prlimit，先看说明）"
                 else
                     _items="$_items
 cact|启用主动连接控制（可能限制新连接，先看说明）"
@@ -2421,14 +2517,13 @@ tui_snell_config_menu() {
     local _pw
     while :; do
         _tui_clear
-        _tui_header "Snell 修改配置"
+        _tui_header "Snell 服务端配置"
         _tui_do snell_cli config show
         printf '\n'
         tui_choose "mode|修改协议模式 mode
 dnspref|修改 DNS 地址族偏好
 dns|设置自定义 DNS 服务器
 psk|修改 PSK
-name|修改实例名称 (客户端导出的标签)
 listen|修改 listen
 port|修改端口（保留所有监听地址）
 family|切换监听方式（ipv4 ipv6 dual）" "返回"
@@ -2773,17 +2868,78 @@ protect|网络与进程保护（低内存环境）" "返回"
     done
 }
 
+tui_snell_share_menu() {
+    local _name _host _port
+    while :; do
+        _tui_clear
+        _tui_header "Snell 客户端分享配置"
+        _tui_do snell_cli endpoint show
+        printf '\n'
+        tui_choose "info|查看连接信息（含 PSK）
+name|修改节点名称
+host|设置客户端连接地址（手动覆盖）
+port|设置客户端连接端口（手动覆盖）
+clearhost|恢复地址为自动配置
+clearport|恢复端口为自动继承" "返回"
+        case $TUI_KEY in
+            back) return 0 ;;
+            info) _tui_do _tui_snell_info; _tui_page ;;
+            name)
+                _tui_need_root || continue
+                tui_ask "节点名称（客户端导出的标签）："
+                _name=$TUI_IN
+                [ -n "$_name" ] || continue
+                _tui_do snell_cli config set name "$_name"
+                _tui_page
+                ;;
+            host)
+                _tui_need_root || continue
+                tui_ask "客户端连接地址（域名或 IP，留空取消）："
+                _host=$TUI_IN
+                [ -n "$_host" ] || continue
+                _tui_do snell_cli endpoint set-host "$_host"
+                _tui_page
+                ;;
+            port)
+                _tui_need_root || continue
+                tui_ask "客户端连接端口（1-65535，留空取消）："
+                _port=$TUI_IN
+                [ -n "$_port" ] || continue
+                _tui_do snell_cli endpoint set-port "$_port"
+                _tui_page
+                ;;
+            clearhost)
+                _tui_need_root || continue
+                tui_confirm "确认恢复客户端连接地址为自动配置（保留端口设置）" || { _tui_wait; continue; }
+                _tui_do snell_cli endpoint clear-host
+                _tui_page
+                ;;
+            clearport)
+                _tui_need_root || continue
+                tui_confirm "确认恢复客户端连接端口为自动继承（保留地址设置）" || { _tui_wait; continue; }
+                _tui_do snell_cli endpoint clear-port
+                _tui_page
+                ;;
+        esac
+    done
+}
+
 tui_snell_menu() {
     local _items
     while :; do
         _tui_clear
         _tui_header "Snell"
         _tui_core_kind snell
+        if [ "$TUI_CK" = none ]; then
+            _tui_snell_install
+            _tui_core_kind snell
+            [ "$TUI_CK" != none ] || return 0
+            continue
+        fi
         printf '状态：'
         _tui_state_dot
         printf '\n'
         case $TUI_CK in
-            none) printf '管理：未安装\n' ;;
             unverified) printf '管理：未确认\n'; _tui_warn "检测到名为 snell 的入口，但它不是已确认的 ELF，拒绝写操作" ;;
             external) printf '管理：现有部署，未接管\n'; printf '本项目不会修改现有部署，只提供只读信息\n' ;;
             denied) printf '管理：需要 root 才能判断（当前用户无权读取 Manager 元数据）\n' ;;
@@ -2798,26 +2954,23 @@ tui_snell_menu() {
         _tui_core_notes
         printf '\n'
         case $TUI_CK in
-            none) _items="install|安装 Snell" ;;
             unverified) _items="info|查看详细信息" ;;
             external|denied) _items="info|查看详细信息
 log|查看日志" ;;
             managed)
-                _items="info|查看详细信息"
                 if [ "$CF_STATE" = running ]; then
-                    _items="$_items
-stop|停止
+                    _items="stop|停止
 restart|重启"
                 else
-                    _items="$_items
-start|启动"
+                    _items="start|启动"
                 fi
                 _items="$_items
-config|修改配置
+config|服务端配置
+share|客户端分享配置
 net|网络功能
 shadowtls|ShadowTLS 前置层
 log|查看日志
-client|查看连接信息（含 PSK）
+info|查看详细信息
 update|更新
 uninstall|卸载"
                 ;;
@@ -2825,20 +2978,23 @@ uninstall|卸载"
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
-            install) _tui_snell_install ;;
             info) _tui_report "Snell 详细信息" snell_cli info ;;
             start|stop|restart) _tui_core_lifecycle snell "$TUI_KEY" ;;
             config) tui_snell_config_menu ;;
+            share) tui_snell_share_menu ;;
             net) tui_snell_netgroup_menu ;;
             shadowtls) tui_snell_stls_menu ;;
             log) _tui_log snell ;;
-            client) _tui_do _tui_snell_info; _tui_page ;;
             update)
                 _tui_need_root || continue
                 _tui_do snell_cli update
                 _tui_page
                 ;;
-            uninstall) _tui_core_uninstall snell ;;
+            uninstall)
+                _tui_core_uninstall snell
+                _tui_core_kind snell
+                [ "$TUI_CK" != none ] || return 0
+                ;;
         esac
     done
 }
@@ -2878,18 +3034,92 @@ tui_agw_client_menu() {
     done
 }
 
+_tui_agw_trunc_name() { # NAME MAX_COLS (按 UTF-8 显示列宽安全截断, 保留完整字符)
+    printf '%s' "$1" | od -An -v -tx1 | LC_ALL=C awk -v max="$2" '
+        BEGIN { hex = "0123456789abcdef"; n = 0; w = 0; out = ""; trunc = 0 }
+        function hv(c, p) { p = index(hex, tolower(c)); return p > 0 ? p - 1 : -1 }
+        { for (i = 1; i <= NF; i++) b[++n] = hv(substr($i,1,1))*16 + hv(substr($i,2,1)) }
+        END {
+            if (max < 2) { exit 0 }
+            total = 0
+            for (i = 1; i <= n; ) {
+                x = b[i]
+                if (x < 128) { cl = 1; cw = 1 }
+                else if (x >= 194 && x <= 223) { cl = 2; cw = 1 }
+                else if (x >= 224 && x <= 239) { cl = 3; cw = 2 }
+                else { cl = 4; cw = 2 }
+                total += cw
+                i += cl
+            }
+            if (total <= max) {
+                for (i = 1; i <= n; i++) printf "%c", b[i]
+                exit 0
+            }
+            lim = max - 1
+            for (i = 1; i <= n; ) {
+                x = b[i]
+                if (x < 128) { cl = 1; cw = 1 }
+                else if (x >= 194 && x <= 223) { cl = 2; cw = 1 }
+                else if (x >= 224 && x <= 239) { cl = 3; cw = 2 }
+                else { cl = 4; cw = 2 }
+                if (w + cw > lim) { break }
+                for (j = 0; j < cl && (i + j) <= n; j++) printf "%c", b[i + j]
+                w += cw
+                i += cl
+            }
+            printf "\342\200\246"
+        }'
+}
+
+_tui_agw_list_pretty() {
+    local _f _ids _n _id _l _s _nm _lp _cols _fixed _max_nm
+    _f=$(_agw_state)
+    _ids=$(_agw_ids "$_f" 2>/dev/null)
+    _n=$(printf '%s\n' "$_ids" | grep -c . || true)
+    if [ "$_n" -eq 0 ]; then
+        printf '当前线路：无\n'
+        return 0
+    fi
+    _cols=${APM_TUI_COLS:-${TUI_COLS:-80}}
+    case $_cols in ''|*[!0-9]*) _cols=80 ;; esac
+    printf '当前线路：%s 条\n' "$_n"
+    if [ "$_n" -gt 0 ]; then
+        printf '\n'
+        for _id in $_ids; do
+            _l=$(_agw_get "$_f" "$_id" listen)
+            _lp=${_l##*:}
+            _s=$(_agw_get "$_f" "$_id" socks_server)
+            _nm=$(_agw_get "$_f" "$_id" name)
+            if [ -n "$_nm" ]; then
+                # 预留: "  <id>. [] <lp> → <server>" (箭头约占 1-2 列, 保守按 2 列算)
+                _fixed=$((2 + ${#_id} + 2 + 2 + 1 + ${#_lp} + 4 + ${#_s}))
+                _max_nm=$((_cols - _fixed))
+                if [ "$_max_nm" -ge 4 ]; then
+                    _nm=$(_tui_agw_trunc_name "$_nm" "$_max_nm")
+                    printf '  %s. [%s] %s → %s\n' "$_id" "$_nm" "$_lp" "$_s"
+                else
+                    printf '  %s. [%s]\n     %s → %s\n' "$_id" "$_nm" "$_lp" "$_s"
+                fi
+            else
+                printf '  %s. %s → %s\n' "$_id" "$_lp" "$_s"
+            fi
+        done
+    fi
+}
+
 tui_agw_listener_menu() {
-    local _pw _srv _port _user _bind _lp
+    local _pw _srv _port _user _bind _lp _frag _name _cur_nm _f _id
     while :; do
         _tui_clear
         _tui_header "AnyTLS Gateway · 转发线路管理"
-        _tui_do agw_cli listener list
-        printf '\n'
+        _tui_agw_list_pretty
+        printf '\n----------------------------\n'
         tui_choose "add|添加转发线路
 delete|删除转发线路
 upstream|修改 SOCKS5 出口
 newpw|重新生成 AnyTLS 密码
-secret|查看 AnyTLS 密码" "返回"
+secret|查看 AnyTLS 密码
+rename|修改线路名称" "返回"
         case $TUI_KEY in
             back) return 0 ;;
             add)
@@ -2898,14 +3128,23 @@ secret|查看 AnyTLS 密码" "返回"
                 _lp=$TUI_IN
                 _tui_socks_target "SOCKS5 出口地址或完整 socks5:// 链接（留空取消）：" || continue
                 _srv=$TUI_SK_HOST
+                _frag=${TUI_SK_FRAG:-}
                 _tui_socks_port "SOCKS5 出口端口："
                 _port=$TUI_SK_PORT
                 _tui_socks_auth "SOCKS5 用户名：" "SOCKS5 密码（输入不回显）：" 0 || { _tui_socks_clear; _tui_wait; continue; }
                 _user=$TUI_SK_USER
                 _pw=$TUI_SK_PASS
                 _tui_socks_clear
+                if [ -n "$_frag" ]; then
+                    tui_ask "线路名称 [$_frag]（回车保留，可改写）："
+                    _name=${TUI_IN:-$_frag}
+                else
+                    tui_ask "线路名称（选填，回车跳过）："
+                    _name=$TUI_IN
+                fi
                 set -- --socks-server "$_srv" --socks-port "$_port" --socks-username "$_user" --socks-password-stdin
                 [ -z "$_lp" ] || set -- "$@" --port "$_lp"
+                [ -z "$_name" ] || set -- "$@" --name "$_name"
                 _tui_do_secret "$_pw" agw_cli listener add "$@"
                 _pw=
                 _tui_page
@@ -2923,9 +3162,10 @@ secret|查看 AnyTLS 密码" "返回"
                 tui_ask "转发线路 ID 或端口（留空取消）："
                 _lp=$TUI_IN
                 [ -n "$_lp" ] || continue
-                TUI_SK_HASUSER=0; TUI_SK_HASPASS=0; TUI_SK_PORT=; TUI_SK_USER=; TUI_SK_PASS=
+                TUI_SK_HASUSER=0; TUI_SK_HASPASS=0; TUI_SK_PORT=; TUI_SK_USER=; TUI_SK_PASS=; TUI_SK_FRAG=
                 _srv=
                 if _tui_socks_target "新的 SOCKS5 出口地址或完整 socks5:// 链接（留空保持）："; then _srv=$TUI_SK_HOST; fi
+                _frag=${TUI_SK_FRAG:-}
                 _tui_socks_port "新的 SOCKS5 出口端口（留空保持）："
                 _port=$TUI_SK_PORT
                 if [ "$TUI_SK_HASUSER" = 0 ]; then
@@ -2940,10 +3180,28 @@ secret|查看 AnyTLS 密码" "返回"
                 fi
                 _pw=$TUI_SK_PASS
                 _tui_socks_clear
+                _name=
                 set --
                 [ -z "$_srv" ] || set -- "$@" --socks-server "$_srv"
                 [ -z "$_port" ] || set -- "$@" --socks-port "$_port"
                 [ -z "$_user" ] || set -- "$@" --socks-username "$_user"
+                if [ -n "$_frag" ]; then
+                    _f=$(_agw_state)
+                    _id=$(_agw_find_id "$_lp" 2>/dev/null) || _id=
+                    _cur_nm=
+                    [ -z "$_id" ] || _cur_nm=$(_agw_get "$_f" "$_id" name 2>/dev/null) || _cur_nm=
+                    if [ -n "$_cur_nm" ]; then
+                        tui_ask "当前线路名称为 [$_cur_nm]，检测到链接备注 [$_frag]（输入新名称或回车保留原名，输入 = 使用建议名）："
+                        if [ "$TUI_IN" = "=" ]; then set -- "$@" --name "$_frag"
+                        elif [ -n "$TUI_IN" ]; then set -- "$@" --name "$TUI_IN"
+                        fi
+                    else
+                        tui_ask "线路名称 [$_frag]（回车采用建议名，可改写）："
+                        if [ "${TUI_EOF:-0}" = 1 ]; then continue; fi
+                        _name=${TUI_IN:-$_frag}
+                        set -- "$@" --name "$_name"
+                    fi
+                fi
                 if [ -n "$_pw" ]; then
                     _tui_do_secret "$_pw" agw_cli listener set "$_lp" "$@" --socks-password-stdin
                 else
@@ -2965,6 +3223,29 @@ secret|查看 AnyTLS 密码" "返回"
                 _tui_header "AnyTLS Gateway · 查看 AnyTLS 密码"
                 _tui_do agw_export_secrets
                 _tui_page
+                ;;
+            rename)
+                _tui_need_root || continue
+                tui_ask "要修改名称的转发线路 ID（留空取消）："
+                _id=$TUI_IN
+                [ -n "$_id" ] || continue
+                _f=$(_agw_state)
+                if [ -z "$(_agw_get "$_f" "$_id" listen 2>/dev/null)" ]; then
+                    printf '没有找到转发线路 ID：%s\n' "$_id"
+                    _tui_wait
+                    continue
+                fi
+                _cur_nm=$(_agw_get "$_f" "$_id" name 2>/dev/null) || _cur_nm=
+                [ -z "$_cur_nm" ] || printf '当前名称：%s\n' "$_cur_nm"
+                tui_ask "新的线路名称（输入 - 清空名称，留空取消）："
+                [ -n "$TUI_IN" ] || continue
+                if [ "$TUI_IN" = - ]; then
+                    tui_confirm "确认清空转发线路 $_id 的名称？" || { _tui_wait; continue; }
+                    _tui_do agw_cli listener rename "$_id" ""
+                else
+                    _tui_do agw_cli listener rename "$_id" "$TUI_IN"
+                fi
+                _tui_done
                 ;;
         esac
     done
@@ -3056,13 +3337,23 @@ uninstall|卸载"
                     _tui_do agw_cli install
                 else
                     _srv=$TUI_SK_HOST
+                    _frag=${TUI_SK_FRAG:-}
                     _tui_socks_port "SOCKS5 出口端口："
                     _port=$TUI_SK_PORT
                     _tui_socks_auth "SOCKS5 用户名：" "SOCKS5 密码（输入不回显）：" 0 || { _tui_socks_clear; _tui_wait; continue; }
                     _user=$TUI_SK_USER
                     _pw=$TUI_SK_PASS
                     _tui_socks_clear
-                    _tui_do_secret "$_pw" agw_cli install --socks-server "$_srv" --socks-port "$_port" --socks-username "$_user" --socks-password-stdin
+                    if [ -n "$_frag" ]; then
+                        tui_ask "线路名称 [$_frag]（回车保留，可改写）："
+                        _name=${TUI_IN:-$_frag}
+                    else
+                        tui_ask "线路名称（选填，回车跳过）："
+                        _name=$TUI_IN
+                    fi
+                    set -- --socks-server "$_srv" --socks-port "$_port" --socks-username "$_user" --socks-password-stdin
+                    [ -z "$_name" ] || set -- "$@" --name "$_name"
+                    _tui_do_secret "$_pw" agw_cli install "$@"
                     _pw=
                 fi
                 _tui_page
@@ -3199,12 +3490,17 @@ tui_singbox_menu() {
         _tui_clear
         _tui_header "sing-box"
         _tui_core_kind singbox
+        if [ "$TUI_CK" = none ]; then
+            _tui_singbox_install
+            _tui_core_kind singbox
+            [ "$TUI_CK" != none ] || return 0
+            continue
+        fi
         printf '状态：'
         _tui_state_dot
         printf '\n'
         if [ "$CF_INSTALLED" = yes ]; then _rpt_singbox_version_line ""; fi
         case $TUI_CK in
-            none) printf '管理：未安装\n' ;;
             unverified) printf '管理：未确认\n'; _tui_warn "检测到名为 sing-box 的入口，但它不是已确认的 ELF，拒绝写操作" ;;
             external) printf '管理：现有部署，未接管\n'; printf '本项目不会修改现有部署，只提供只读信息\n' ;;
             denied) printf '管理：需要 root 才能判断（当前用户无权读取 Manager 元数据）\n' ;;
@@ -3223,7 +3519,6 @@ tui_singbox_menu() {
         _tui_core_notes
         printf '\n'
         case $TUI_CK in
-            none) _items="install|安装 sing-box" ;;
             unverified) _items="info|诊断详情" ;;
             external|denied) _items="info|诊断详情
 log|查看日志" ;;
@@ -3253,7 +3548,6 @@ uninstall|卸载"
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
-            install) _tui_singbox_install ;;
             info) _tui_report "sing-box 详细信息" singbox_cli info ;;
             inst:*) tui_instance_menu "${TUI_KEY#inst:}" ;;
             add) _tui_add_menu ;;
@@ -3269,15 +3563,110 @@ uninstall|卸载"
                 fi
                 _tui_page
                 ;;
-            uninstall) _tui_singbox_uninstall ;;
+            uninstall)
+                _tui_singbox_uninstall
+                _tui_core_kind singbox
+                [ "$TUI_CK" != none ] || return 0
+                ;;
         esac
     done
 }
 
+_tui_sb_pick_proto() { # 标题 -> TUI_KEY (协议或 back)
+    local _items _title TUI_ONEKEY
+    _title=${1:-选择协议}
+    _items="anytls|AnyTLS
+hysteria2|Hysteria2
+tuic|TUIC
+shadowsocks|Shadowsocks
+vless|VLESS（REALITY + Vision）"
+    if ! _tui_choose_arrows "$_items" 1 "$_title"; then
+        _tui_clear
+        _tui_header "$_title"
+        TUI_ONEKEY=0
+        tui_choose "$_items" "返回"
+    fi
+    [ "$TUI_KEY" != back ]
+}
+
 _tui_singbox_install() {
+    local _tag _custom _mode _proto _new_f _new_id _mem_txt
     _tui_need_root || return 0
-    _tui_do singbox_cli install
-    _tui_page
+    _sb_pick_default_release
+    _tag=$SB_DEFAULT_TAG
+    if [ "${ENV_MEM_LIMIT:-0}" -gt 0 ]; then
+        _mem_txt="$(apm_mib "$ENV_MEM_LIMIT") MiB（$SB_DEFAULT_WHY）"
+    else
+        _mem_txt="未知（$SB_DEFAULT_WHY）"
+    fi
+    printf '首次部署 sing-box\n'
+    printf '  有效内存：%s\n' "$_mem_txt"
+    printf '  已验证推荐 Core：%s\n' "$SB_DEFAULT_TAG"
+    printf '\n'
+    tui_choose "wizard|安装 Core 并立即配置首个协议实例（推荐）
+core|仅安装 Core（稍后添加实例）
+tag|指定其他 Core 版本标签" "取消并返回主菜单"
+    case $TUI_KEY in
+        back) _tui_wait; return 0 ;;
+        tag)
+            tui_ask "输入要安装的 sing-box release 标签（如 v1.14.6，留空取消）："
+            _custom=$TUI_IN
+            [ -n "$_custom" ] || { _tui_wait; return 0; }
+            _tag=$_custom
+            printf '\n确认部署计划：\n'
+            printf '  有效内存：%s\n' "$_mem_txt"
+            printf '  计划 Core：%s（手动指定）\n' "$_tag"
+            tui_choose "wizard|安装 Core 并立即配置首个协议实例
+core|仅安装 Core（稍后添加实例）" "取消并返回主菜单"
+            [ "$TUI_KEY" != back ] || { _tui_wait; return 0; }
+            _mode=$TUI_KEY
+            ;;
+        wizard|core)
+            _mode=$TUI_KEY
+            ;;
+    esac
+    printf '\n正在安装 sing-box Core（%s）...\n' "$_tag"
+    if [ "$_tag" = "$SB_DEFAULT_TAG" ]; then
+        _tui_do singbox_cli install
+    else
+        _tui_do singbox_cli install --release "$_tag"
+    fi
+    if [ "${TUI_RC:-0}" -ne 0 ]; then
+        printf '\nsing-box Core 安装未完成（返回码 %s），请查看上方错误信息\n' "${TUI_RC:-1}"
+        _tui_page
+        return 0
+    fi
+    _tui_core_kind singbox
+    if [ "$TUI_CK" != managed ]; then
+        _tui_page
+        return 0
+    fi
+    _tui_count_instances
+    if [ "$_mode" = core ] || [ "${TUI_N_TOTAL:-0}" -gt 0 ]; then
+        _tui_page
+        return 0
+    fi
+    printf '\nsing-box Core（%s）已安装。接下来选择首个协议并完成实例配置：\n' "${CF_VERSION_REPORTED:-$_tag}"
+    if ! _tui_sb_pick_proto "sing-box · 选择首个协议实例"; then
+        printf '\n已取消首实例配置。sing-box Core 已安装（当前无实例），可随时在 sing-box 管理菜单中添加实例\n'
+        _tui_wait
+        return 0
+    fi
+    _proto=$TUI_KEY
+    _tui_add_instance "$_proto"
+    _tui_count_instances
+    if [ "${TUI_N_TOTAL:-0}" -gt 0 ]; then
+        _new_f=$(state_list_confs "$(state_instances_dir)" | head -n 1)
+        _new_id=$(kv_get "$_new_f" id)
+        printf '\n首次代理部署已完成（实例：%s，协议：%s）。\n' "$_new_id" "$_proto"
+        printf '提示：公网端口映射、防火墙放行与客户端连通性尚未验证。\n'
+        if [ -n "$_new_id" ] && tui_confirm "是否立即查看/导出该实例的客户端连接信息？"; then
+            tui_export_menu "$_new_id"
+        fi
+    else
+        printf '\n当前仍无协议实例（sing-box Core 已安装），可随时在 sing-box 管理菜单中选择 添加实例\n'
+        _tui_wait
+    fi
 }
 
 _tui_sb_managed() {
@@ -3874,7 +4263,7 @@ tui_assign_menu() {
 # 自定义监控里每台服务器的设置独立保存, 切换模式不改写它们
 
 tui_health_menu() {
-    local _f _items _n _on _mode
+    local _f _items _n _on _mode _blk
     while :; do
         _tui_clear
         _tui_header "SOCKS5 · 健康监控管理"
@@ -3885,6 +4274,9 @@ tui_health_menu() {
         else
             printf '全部监控：已关闭\n当前模式：自定义监控\n'
         fi
+        printf '监控方式：%s\n' "$(case $(sbh_monitor_engine) in active) printf '主动健康监控（后台持续周期探测）' ;; *) printf '被动健康监控（事件驱动）' ;; esac)"
+        _blk=$(sbh_active_blocker 2>/dev/null) || _blk=
+        [ -z "$_blk" ] || printf '主动模式提示：%s\n' "$_blk"
         sbh_enabled || printf '! 健康监控被命令行整体关闭（sing-box health disable），重新开启 sing-box health enable 后才会生效\n'
         case $(_tui_health_global_text) in *'!'*服务*) printf '! 监控服务没有运行，上游状态显示为未知，sing-box 的转发不受影响\n' ;; esac
         printf '\n'
@@ -3896,10 +4288,21 @@ tui_health_menu() {
 "
         done
         [ -n "$_items" ] || printf '还没有 SOCKS5 服务器\n\n'
-        _items="${_items}mode|全部监控开关"
+        _items="${_items}mode|全部监控开关
+engine|切换监控方式（被动/主动）"
         tui_choose "$_items" "返回"
         case $TUI_KEY in
             back) return 0 ;;
+            engine)
+                _tui_need_root || continue
+                _tui_sb_managed || continue
+                if [ "$(sbh_monitor_engine)" = active ]; then
+                    _tui_do singbox_cli health engine passive
+                else
+                    _tui_do singbox_cli health engine active
+                fi
+                _tui_page
+                ;;
             mode)
                 _tui_need_root || continue
                 _tui_sb_managed || continue

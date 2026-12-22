@@ -62,30 +62,30 @@ run_matrix() { # 列数 行数
     ok "$L 主菜单"
     # 无效输入: 就地重写提示行, 不重复菜单
     key 9 9 Enter; ok "$L 主菜单无效输入"; assert_eq "$L 无效输入后菜单只有一份" 1 "$(count_of '1. Snell')"; has "$L 无效输入提示" "输入无效"
-    # Snell: 连续三次重启
-    key 1 Enter; waitfor "3. 重启"; ok "$L 进入 Snell"
+    # Snell: 连续三次重启 (V120-003 菜单序号)
+    key 1 Enter; waitfor "2. 重启"; ok "$L 进入 Snell"
     for _n in 1 2 3; do
-        key 3 Enter; waitnotice "Snell 已重启并验证"; ok "$L Snell 重启 #$_n"
+        key 2 Enter; waitnotice "Snell 已重启并验证"; ok "$L Snell 重启 #$_n"
         assert_eq "$L 重启 #$_n 后 Snell 标题只有一份" 1 "$(count_of ' Snell')"
         assert_eq "$L 重启 #$_n 后结果只出现一次" 1 "$(count_of 'Snell 已重启并验证')"
-        hasnot "$L 重启 #$_n 后没有旧提示残留" "请选择：3"
+        hasnot "$L 重启 #$_n 后没有旧提示残留" "请选择：2"
     done
     # 详情页 (报告) 与返回
-    key 1 Enter; waitfor "按回车返回"; ok "$L Snell 详情"
-    key Enter; waitfor "3. 重启"; ok "$L 详情返回 Snell"; assert_eq "$L 详情返回后标题只有一份" 1 "$(count_of ' Snell')"
+    key 8 Enter; waitfor "按回车返回"; ok "$L Snell 详情"
+    key Enter; waitfor "2. 重启"; ok "$L 详情返回 Snell"; assert_eq "$L 详情返回后标题只有一份" 1 "$(count_of ' Snell')"
     # 停止再启动
-    key 2 Enter; waitfor "继续？"; ok "$L Snell 停止确认"
+    key 1 Enter; waitfor "继续？"; ok "$L Snell 停止确认"
     key Enter; waitnotice "Snell 已停止"; ok "$L Snell 停止"; hasnot "$L 停止后确认提示不残留" "继续？"
-    key 2 Enter; waitnotice "Snell 已启动并验证"; ok "$L Snell 启动"
+    key 1 Enter; waitnotice "Snell 已启动并验证"; ok "$L Snell 启动"
     # 日志
-    key 6 Enter; waitfor "按回车返回"; ok "$L Snell 日志"
-    key Enter; waitfor "3. 重启"; ok "$L 日志返回 Snell"
-    # 修改配置二级菜单与返回
-    key 4 Enter; waitfor "返回"; ok "$L Snell 修改配置"
-    key 0 Enter; waitfor "3. 重启"; ok "$L 配置返回 Snell"
+    key 7 Enter; waitfor "按回车返回"; ok "$L Snell 日志"
+    key Enter; waitfor "2. 重启"; ok "$L 日志返回 Snell"
+    # 服务端配置二级菜单与返回
+    key 3 Enter; waitfor "返回"; ok "$L Snell 修改配置"
+    key 0 Enter; waitfor "2. 重启"; ok "$L 配置返回 Snell"
     # 网络功能二级三级
     key 5 Enter; waitfor "网络"; ok "$L Snell 网络功能"
-    key 0 Enter; waitfor "3. 重启"; ok "$L 网络返回 Snell"
+    key 0 Enter; waitfor "2. 重启"; ok "$L 网络返回 Snell"
     key 0 Enter; waitfor "3. AnyTLS"; ok "$L 返回主菜单"
     hasnot "$L 主菜单没有 Snell 页面残留" "监听状态"
     # sing-box
@@ -108,7 +108,7 @@ run_matrix() { # 列数 行数
     key Escape; waitfor "3. 查看帮助"; ok "$L 帮助 Esc 返回 Manager"
     key 0 Enter; waitfor "3. AnyTLS"; ok "$L Manager 返回"
     # 反复进出 Snell
-    for _n in 1 2 3 4 5; do key 1 Enter; waitfor "3. 重启"; key 0 Enter; waitfor "6. Manager"; done
+    for _n in 1 2 3 4 5; do key 1 Enter; waitfor "2. 重启"; key 0 Enter; waitfor "6. Manager"; done
     waitfor "6. Manager"; sleep 0.5
     ok "$L 反复进出后主菜单"; assert_eq "$L 反复进出后主菜单只有一份" 1 "$(count_of '1. Snell')"
     # 退出: 回到原屏幕
@@ -123,16 +123,16 @@ run_shell_restore() {
     tmux new-session -d -x 80 -y 24 -s "$TS" "env PS1='\$ ' sh -i"
     sleep 0.5; key "echo history-one" Enter; key "echo history-two" Enter
     key "$_E sh $T_ROOT/bin/proxy-manager tui" Enter; waitfor "请选择"
-    key 1 Enter; waitfor "3. 重启"; key 3 Enter; sleep 1.5; key 0 Enter; waitfor "3. AnyTLS"; key 0 Enter; waitfor "已退出" || sleep 1
+    key 1 Enter; waitfor "2. 重启"; key 2 Enter; sleep 1.5; key 0 Enter; waitfor "3. AnyTLS"; key 0 Enter; waitfor "已退出" || sleep 1
     _s=$(cap)
     assert_contains "退出后保留原有 Shell 历史 1" "$_s" "history-one"
     assert_contains "退出后保留原有 Shell 历史 2" "$_s" "history-two"
     assert_not_contains "退出后原屏幕没有菜单残留" "$_s" "请选择"
     assert_not_contains "退出后原屏幕没有 Snell 页面" "$_s" "监听状态"
-    key "$_E sh $T_ROOT/bin/proxy-manager tui" Enter; waitfor "请选择"; key 1 Enter; waitfor "3. 重启"; key C-c; sleep 1
+    key "$_E sh $T_ROOT/bin/proxy-manager tui" Enter; waitfor "请选择"; key 1 Enter; waitfor "2. 重启"; key C-c; sleep 1
     key "echo typed-after-ctrlc" Enter
     _s=$(cap)
-    assert_not_contains "Ctrl-C 后菜单不在原屏幕" "$_s" "3. 重启"
+    assert_not_contains "Ctrl-C 后菜单不在原屏幕" "$_s" "2. 重启"
     assert_eq "Ctrl-C 后输入回显恢复" 2 "$(printf '%s\n' "$_s" | grep -c 'typed-after-ctrlc')"
     tmux kill-session -t "$TS" 2>/dev/null
 }

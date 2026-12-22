@@ -495,8 +495,23 @@ resource_detail() {
     else
         printf '  有效上限：未知\n'
     fi
-    if [ "${ENV_MEM_CUR:-0}" -ge 0 ] 2>/dev/null; then printf '  当前使用：%s MiB（含页缓存）\n' "$((ENV_MEM_CUR / 1048576))"; else printf '  当前使用：未知\n'; fi
+    if [ "${ENV_MEM_CUR:-0}" -ge 0 ] 2>/dev/null; then printf '  当前使用：%s MiB（含页缓存，来源 %s）\n' "$((ENV_MEM_CUR / 1048576))" "${ENV_MEM_CUR_SRC:-unknown}"; else printf '  当前使用：未知\n'; fi
+    if [ -n "${ENV_MEM_WORKSET:-}" ]; then
+        printf '  估算工作集：%s MiB（%s 字节，current - inactive_file；卸载后残留的干净文件缓存通常可回收，不代表进程泄漏）\n' "$((ENV_MEM_WORKSET / 1048576))" "$ENV_MEM_WORKSET"
+    fi
     [ -z "${ENV_MEM_ANON:-}" ] || printf '  匿名内存：%s MiB\n' "$((ENV_MEM_ANON / 1048576))"
+    if [ -n "${ENV_MEM_FILE:-}" ] || [ -n "${ENV_MEM_INACTIVE_FILE:-}" ]; then
+        printf '  文件页缓存：%s MiB（非活跃 %s MiB，活跃 %s MiB，脏页 %s MiB，回写 %s MiB）\n' \
+            "$(( ${ENV_MEM_FILE:-0} / 1048576 ))" "$(( ${ENV_MEM_INACTIVE_FILE:-0} / 1048576 ))" \
+            "$(( ${ENV_MEM_ACTIVE_FILE:-0} / 1048576 ))" "$(( ${ENV_MEM_DIRTY:-0} / 1048576 ))" "$(( ${ENV_MEM_WRITEBACK:-0} / 1048576 ))"
+    fi
+    if [ -n "${ENV_MEM_KERNEL:-}" ] || [ -n "${ENV_MEM_SLAB_RECLAIM:-}" ] || [ -n "${ENV_MEM_SLAB_UNRECLAIM:-}" ]; then
+        printf '  内核与 Slab：%s MiB（可回收 slab %s MiB，不可回收 slab %s MiB）\n' \
+            "$(( ${ENV_MEM_KERNEL:-0} / 1048576 ))" "$(( ${ENV_MEM_SLAB_RECLAIM:-0} / 1048576 ))" "$(( ${ENV_MEM_SLAB_UNRECLAIM:-0} / 1048576 ))"
+    fi
+    if [ -n "${ENV_SWAP_CUR:-}" ]; then
+        printf '  cgroup Swap：%s / %s\n' "$((ENV_SWAP_CUR / 1048576)) MiB" "$([ -n "${ENV_SWAP_CG_MAX:-}" ] && printf '%s MiB' "$((ENV_SWAP_CG_MAX / 1048576))" || printf '无限额')"
+    fi
     if _psi=$(_res_psi avg10); then printf '  内存压力 some：10 秒 %s%%，60 秒 %s%%，300 秒 %s%%\n' "$_psi" "$(_res_psi avg60)" "$(_res_psi avg300)"
     else printf '  内存压力：无法读取（需要 cgroup v2 的 memory.pressure）\n'; fi
     if _res_events; then
@@ -986,7 +1001,11 @@ resource_control_notice() {
     printf '  参数在 sing-box 下次启动生效，重启前保护效果较弱\n'
     printf '  不能保证不发生内存耗尽\n'
     printf '  需要内存上限大于 96 MiB、sing-box 1.14.2 或更新\n'
-    printf '  需要 prlimit（util-linux-misc），APM 不会静默安装\n'
+    if command -v prlimit >/dev/null 2>&1; then
+        printf '  依赖 prlimit（util-linux-misc）：已安装\n'
+    else
+        printf '  缺少 prlimit（util-linux-misc），确认启用后将自动尝试安装；安装失败则保持只观察\n'
+    fi
     printf '  条件不满足时保持只观察\n'
     printf '  关闭并恢复：proxy-manager resource control observe\n'
 }

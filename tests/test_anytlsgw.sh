@@ -380,7 +380,7 @@ assert_contains "config.json 含出口" "$(cat "$A$CONF")" "proxy.example.com:10
 assert_eq "状态文件权限 600" 600 "$(stat -c %a "$A$ST")"
 assert_eq "config.json 权限不宽于 640" yes "$(case $(stat -c %a "$A$CONF") in 600|640) echo yes ;; esac)"
 out=$(TR '0\n')
-assert_contains "线路列表显示端口与出口" "$out" "1  30101 → proxy.example.com:1080"
+assert_contains "线路列表显示端口与出口" "$out" "  1. 30101 → proxy.example.com:1080"
 assert_not_contains "线路列表不含用户名" "$out" "tw-user"
 assert_not_contains "线路列表不含密码" "$out" "$FPW"
 assert_contains "线路列表显示条数" "$out" "当前线路：1 条"
